@@ -7,6 +7,7 @@
 import { hc, shared, setShared, notify, readTextFile, writeTextFile } from "herdr";
 import * as fs from "fs/promises";
 import { KEY, dataDir, ensureDir } from "./store.js";
+import { prefs } from "./prefs.js";
 
 export const jobKey = (kind, id) => `${kind}:${id}`;
 
@@ -38,10 +39,10 @@ export async function pruneJobs(ids) {
   for (const k of gone) await fs.unlink(outputPath(k)).catch(() => null);
 }
 
-/** The minutes before a background job is stopped (the setting, else 30). */
+/** The minutes before a background job is stopped (Power Tools Settings' value, else the mod's background_timeout_min). */
 export function timeoutMin() {
   const n = Number(shared(KEY.timeout));
-  return Number.isFinite(n) && n > 0 ? n : 30;
+  return Number.isFinite(n) && n > 0 ? n : prefs.background_timeout_min;
 }
 
 const outputDir = () => `${dataDir()}/quick-actions/output`;

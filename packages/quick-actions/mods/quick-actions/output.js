@@ -5,8 +5,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { jobs, isRunning } from "./jobs.js";
 import * as U from "./ui.js";
-
-const MAX_LINES = 600; // the last lines that the view draws
+import { prefs } from "./prefs.js";
 
 /** A time span for people: "12 s", "3 min", "2 h". */
 export function span(ms) {
@@ -39,30 +38,30 @@ export function outputView(v, t) {
   const where = j ? (j.kind === "write" ? `${j.agentName ?? "The agent"} writes ${j.fileShown ?? "the script"} in the background` : `In the background${j.machine ? ` on ${j.machine}` : ""}`) : "";
 
   const lines = String(v.outputText ?? "").replace(/\s+$/, "").split(/\r?\n/);
-  const cut = Math.max(0, lines.length - MAX_LINES);
+  const cut = Math.max(0, lines.length - prefs.output_lines);
   const text = v.outputText == null
-    ? div().text_size(11.5).text_color(t.dim).child("Reading the output…")
+    ? div().text_size(U.fs(11.5)).text_color(t.dim).child("Reading the output…")
     : !String(v.outputText).trim()
-      ? div().text_size(11.5).text_color(t.dim).child(isRunning(j) ? "No output yet." : "No output.")
-      : v_flex().w_full().font_family(U.mono()).text_size(11).text_color(t.foreground)
+      ? div().text_size(U.fs(11.5)).text_color(t.dim).child(isRunning(j) ? "No output yet." : "No output.")
+      : v_flex().w_full().font_family(U.mono()).text_size(U.fs(11)).text_color(t.foreground)
         .when(cut > 0, (e) => e.child(div().text_color(t.dim).child(`(${cut} older lines are not shown)`)))
         .children(lines.slice(cut).map((l) => div().w_full().whitespace_normal().child(l || " ")));
 
-  const header = h_flex().w_full().h(58).px(16).gap(12).items_center().flex_none().border_b(1).border_color(t.border)
+  const header = h_flex().w_full().h(U.sz(58)).px(U.sz(16)).gap(U.sz(12)).items_center().flex_none().border_b(1).border_color(t.border)
     .child(U.iconButton(t, "qa-out-back", "back", "Back (Esc)", (cx) => v.closeOutput(cx)))
-    .child(div().size(32).flex_none().rounded(9).flex().items_center().justify_center().bg(U.tint(st.color, "1f"))
-      .child(st.spin ? svg(U.icon(st.icon)).size(15).spin(900).text_color(st.color) : svg(U.icon(st.icon)).size(15).text_color(st.color)))
-    .child(v_flex().flex_1().min_w(0).gap(1)
-      .child(div().text_size(15).font_semibold().truncate().child(title))
-      .child(div().text_size(11.5).text_color(t.dim).truncate().child([where, st.text].filter(Boolean).join(" · "))))
+    .child(div().size(U.sz(32)).flex_none().rounded(U.sz(9)).flex().items_center().justify_center().bg(U.tint(st.color, "1f"))
+      .child(st.spin ? svg(U.icon(st.icon)).size(U.sz(15)).spin(900).text_color(st.color) : svg(U.icon(st.icon)).size(U.sz(15)).text_color(st.color)))
+    .child(v_flex().flex_1().min_w(0).gap(U.sz(1))
+      .child(div().text_size(U.fs(15)).font_semibold().truncate().child(title))
+      .child(div().text_size(U.fs(11.5)).text_color(t.dim).truncate().child([where, st.text].filter(Boolean).join(" · "))))
     .when(Boolean(U.closeX(t)), (e) => e.child(U.closeX(t)));
 
-  const body = v_flex().id("qa-output").flex_1().min_h(0).overflow_y_scrollbar().p(16).gap(10)
+  const body = v_flex().id("qa-output").flex_1().min_h(0).overflow_y_scrollbar().p(U.sz(16)).gap(U.sz(10))
     .when(Boolean(j?.reason) && !isRunning(j) && j.status !== "stopped", (e) => e.child(U.errorLine(t, j.reason)))
-    .child(div().w_full().p(10).rounded(7).bg(t.background).border_1().border_color(t.border).child(text));
+    .child(div().w_full().p(U.sz(10)).rounded(U.sz(7)).bg(t.background).border_1().border_color(t.border).child(text));
 
-  const footer = h_flex().w_full().px(16).py(12).gap(8).items_center().justify_end().flex_none().border_t(1).border_color(t.border).bg(t.surface)
-    .child(div().flex_1().text_size(11).text_color(t.dim).child(isRunning(j) ? "The output follows the job. A background job cannot answer a question." : ""))
+  const footer = h_flex().w_full().px(U.sz(16)).py(U.sz(12)).gap(U.sz(8)).items_center().justify_end().flex_none().border_t(1).border_color(t.border).bg(t.surface)
+    .child(div().flex_1().text_size(U.fs(11)).text_color(t.dim).child(isRunning(j) ? "The output follows the job. A background job cannot answer a question." : ""))
     .when(isRunning(j), (e) => e.child(U.button(t, "qa-out-stop", "Stop", (cx) => v.stopOutput(cx), { kind: "danger", iconName: "close" })))
     .child(U.button(t, "qa-out-close", "Back", (cx) => v.closeOutput(cx)));
 

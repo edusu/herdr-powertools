@@ -22,6 +22,7 @@ import { DEMO, DEMO_CTX } from "./demo.js";
 import { jobs as allJobs, jobKey, isRunning, anyRunning, holdLease, checkJobs, stopJob, jobOutput, pruneJobs } from "./jobs.js";
 import { outputView } from "./output.js";
 import * as U from "./ui.js";
+import { prefs, loadSettings } from "./prefs.js";
 
 const { KEY, MOD } = S;
 
@@ -64,6 +65,7 @@ export default class QuickActions extends View {
     this.props = (given && Object.keys(given).length ? given : props()) || {};
     this.part = this.props.part === "status" ? "status" : "dialog";
     this.handle = cx.focus_handle();
+    if (!checking()) cx.spawn(async (cx) => { await loadSettings(); cx.notify(); });
     if (this.part === "status") return this.initStatus(cx);
     this.initDialog(cx);
   }
@@ -148,7 +150,7 @@ export default class QuickActions extends View {
       const src = await scriptText(a);
       const asks = src.text ? asksOf(src.text) : [];
       if (a.confirm || asks.length) {
-        openOverlay({ mod: MOD, kind: "dialog", width: 640, height: 340 + asks.length * 58, props: { confirm: a.id, target } });
+        openOverlay({ mod: MOD, kind: "dialog", width: U.sz(640), height: U.sz(340 + asks.length * 58), props: { confirm: a.id, target } });
         return;
       }
       await runAction(cx, a, target);
@@ -488,7 +490,7 @@ export default class QuickActions extends View {
   // ---- the dialog: editing ----------------------------------------------------------------
 
   edit(cx, a) {
-    const d = S.normalize(a ? JSON.parse(JSON.stringify(a)) : S.blank());
+    const d = S.normalize(a ? JSON.parse(JSON.stringify(a)) : { ...S.blank(), where: prefs.new_action_where });
     this.draft = d;
     this.isNew = !a;
     this.showErrors = false; // errors show after the first Save
@@ -665,7 +667,7 @@ export default class QuickActions extends View {
     const tall = this.view === "output" || (this.view === "edit" && this.draft);
     return v_flex().id("quick-actions").min_h(0).bg(t.popover).text_color(t.foreground)
       .when(!fitted, (el) => el.size_full())
-      .when(fitted, (el) => el.w_full().max_h(DIALOG_H).when(Boolean(tall), (el) => el.h(DIALOG_H)))
+      .when(fitted, (el) => el.w_full().max_h(U.sz(DIALOG_H)).when(Boolean(tall), (el) => el.h(U.sz(DIALOG_H))))
       .track_focus(this.handle)
       .on_mouse_down("back", (_e, cx) => {
         if (this.view === "output") { this.closeOutput(cx); cx.stop_propagation(); return; }

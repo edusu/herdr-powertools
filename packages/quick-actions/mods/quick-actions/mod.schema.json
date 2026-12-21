@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Quick Actions mod.json",
+  "description": "What Herdr reads from Quick Actions's mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "overlay": {
+      "type": "object",
+      "description": "How mod.open shows it.",
+      "properties": {
+        "kind": {
+          "enum": [
+            "dialog",
+            "popup",
+            "window"
+          ]
+        },
+        "width": {
+          "type": "number",
+          "minimum": 0
+        },
+        "height": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "palette": {
+      "type": "array",
+      "description": "Entries of the command palette.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "font_size": {
+          "title": "Font size",
+          "description": "The dialog's body text size. Headings and small text keep their proportion to it.",
+          "type": "number",
+          "minimum": 9,
+          "maximum": 20,
+          "x-step": 0.5,
+          "x-unit": "px",
+          "default": 12
+        },
+        "scale": {
+          "title": "Scale",
+          "description": "Multiplies the dialog's text, icons, paddings, row heights and its 640 px height limit. The 820 px width is the overlay's width above.",
+          "type": "number",
+          "minimum": 0.75,
+          "maximum": 1.5,
+          "x-step": 0.05,
+          "default": 1
+        },
+        "background_timeout_min": {
+          "title": "Background timeout",
+          "description": "Minutes before a background job is stopped. A timeout set in Power Tools Settings wins over this one.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1440,
+          "x-step": 5,
+          "x-unit": "min",
+          "default": 30
+        },
+        "new_action_where": {
+          "title": "New actions run in",
+          "description": "Where a new action runs until you change it in its form.",
+          "type": "string",
+          "enum": [
+            "tab",
+            "background"
+          ],
+          "x-labels": {
+            "tab": "New tab",
+            "background": "Background"
+          },
+          "default": "tab"
+        },
+        "output_lines": {
+          "title": "Output lines",
+          "description": "How many of the last lines of a background job's output the picker shows.",
+          "type": "integer",
+          "minimum": 50,
+          "maximum": 5000,
+          "x-step": 50,
+          "default": 600
+        }
+      }
+    }
+  }
+}

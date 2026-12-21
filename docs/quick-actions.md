@@ -25,6 +25,18 @@ Use the same pattern for an existing project test, lint or build command. A proj
 
 The gear in the picker opens **Power Tools Settings → Quick Actions** when that mod is installed. Choose a folder for agent-written scripts or enter a background job timeout in minutes and click **Apply**. The default is 30 minutes. Running jobs keep their original deadline.
 
+## Settings
+
+These are in the `settings` block of the installed `mods/quick-actions/mod.json`, described in `mod.schema.json` beside it, so Better Config shows them. A value out of range is clamped and an invalid one uses the default.
+
+| Key | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `font_size` | number, 9 to 20 | 12 | The dialog's body text size in px. Headings and small text keep their proportion to it. |
+| `scale` | number, 0.75 to 1.5 | 1 | Multiplies the dialog's text, icons, paddings, row heights and its 640 px height limit. The 820 px width is `overlay.width` in the same file. |
+| `background_timeout_min` | integer, 1 to 1440 | 30 | Minutes before a background job is stopped. A timeout set in Power Tools Settings wins over this one. |
+| `new_action_where` | `tab` or `background` | `tab` | Where a new action runs until its form changes it. |
+| `output_lines` | integer, 50 to 5000 | 600 | How many of the last lines of a background job's output the picker shows. |
+
 Presets are private to this Herdr home in `data/quick-actions.json`. Expanded scripts and run output live under `data/quick-actions/`. Existing foreground presets from upstream use a new tab in this setup. Reopen the picker if its original terminal closes, moves or changes directory.
 
 Adapted from [PowerMods Quick Actions](https://github.com/dougcunha/herdr-mods/tree/93c58b5a7d0b3ab7564c45e9ecad68cc1e10cc7c/quick-actions-app).
