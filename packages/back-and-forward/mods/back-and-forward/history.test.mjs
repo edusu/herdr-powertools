@@ -2,6 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as H from "./history.js";
+import * as S from "./prefs.js";
 import { view } from "../../../../docs/tests/mod-view.mjs";
 
 const spaceList = (layout) => Object.entries(layout).map(([id, tabs]) => ({ id, tabs: tabs.map((tab) => ({ id: tab })) }));
@@ -127,7 +128,7 @@ function mod({ focus, panel = { hidden: false, active: "files" }, store = new Ma
   const layoutTree = () => ({ id: "root", children: [{ id: "panel", hidden: panel.hidden, children: [
     { id: "panel-body", active: panel.active, children: [{ id: "files" }, { id: "changes" }, { id: "search" }] }] }] });
   const host = {
-    H, alias: {}, checking: () => false, focused: () => focus(), layout: layoutTree, spaces: () => ALL,
+    H, S, alias: {}, checking: () => false, focused: () => focus(), layout: layoutTree, spaces: () => ALL,
     panes: () => [{ tab: "a1", pane: "left" }, { tab: "a1", pane: "right" }, { tab: "b1", pane: "b1-p" }],
     // The mod runs in its own realm: copy its arguments into this one to compare them.
     run: (command, args) => commands.push([command, JSON.parse(JSON.stringify(args))]), props: () => null, nextCommand: () => new Promise(() => {}),

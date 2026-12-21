@@ -5,9 +5,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { checking, closeOverlay, focused, layout, nextCommand, openOverlay, panes, props, run, shared, spaces, theme } from "herdr";
+import { appHome, checking, closeOverlay, focused, layout, nextCommand, openOverlay, panes, props, readTextFile, run, shared, spaces, theme } from "herdr";
 import * as alias from "./alias.js";
 import * as H from "./history.js";
+import * as S from "./prefs.js";
 
 const ROW_HEIGHT = 28;
 const STORE = "history";
@@ -36,10 +37,15 @@ export default class BackForward extends View {
     const p = props();
     if (p?.overlay && Array.isArray(p.recent)) {
       this.menu = p;
+      this.ui = p.ui ?? S.DEFAULTS;
       return;
     }
+    this.ui = S.DEFAULTS;
     this.history = checking() ? H.create() : H.load(localStorage.getItem(STORE));
     if (!checking()) cx.spawn(async (cx) => {
+      this.ui = S.parse(await readTextFile(`${appHome()}/mods/back-and-forward/mod.json`).catch(() => null));
+      if (this.ui.history_length !== this.history.max) this.history = H.load(H.save(this.history), this.ui.history_length);
+      cx.notify();
       for (;;) {
         const command = await nextCommand();
         if (command === "back" || command === "forward") this.go(command === "back" ? -1 : 1, cx);
@@ -84,44 +90,45 @@ export default class BackForward extends View {
   }
 
   recentMenu(t, available) {
+    const k = this.ui.scale, rowH = ROW_HEIGHT * k, text = this.ui.font_size * k, small = (this.ui.font_size - 2) * k;
     const byId = new Map(available.map((space) => [space.id, space]));
     const recent = this.menu.recent.map((id) => byId.get(id)).filter(Boolean);
     const hidden = shared("names.hidden");
     const row = (space) => {
       const name = hidden ? alias.project(space.name) : space.name;
       const machine = hidden ? alias.machine(space.machine) : space.machine;
-      return h_flex().id(`recent-${space.id}`).h(ROW_HEIGHT).flex_none().items_center().gap(7).px(7).rounded(5)
+      return h_flex().id(`recent-${space.id}`).h(rowH).flex_none().items_center().gap(7 * k).px(7 * k).rounded(5 * k)
         .cursor_pointer().hover((s) => s.bg(t.hover))
         .tooltip(machine ? `${name} · ${machine}` : name)
         .on_click(() => {
           closeOverlay(this.menu.overlay);
           if (spaces().some((s) => s.id === space.id && !s.active)) run("space.select", { id: space.id });
         })
-        .child(div().size(14).flex_none().when(space.active, (el) =>
-          el.child(svg("mods/workspace-chrome/check.svg").size(14).text_color(t.accent))))
+        .child(div().size(14 * k).flex_none().when(space.active, (el) =>
+          el.child(svg("mods/workspace-chrome/check.svg").size(14 * k).text_color(t.accent))))
         .child(div().flex_1().min_w(0).truncate().child(name))
-        .when(Boolean(machine), (el) => el.child(div().max_w(100).truncate().text_size(11).text_color(t.muted).child(machine)));
+        .when(Boolean(machine), (el) => el.child(div().max_w(100 * k).truncate().text_size(small).text_color(t.muted).child(machine)));
     };
-    return v_flex().w_full().min_h(0).p(5).bg(t.popover).text_size(13).text_color(t.foreground)
-      .child(div().px(7).py(4).flex_none().text_size(11).font_semibold().text_color(t.muted).child("Recent workspaces"))
+    return v_flex().w_full().min_h(0).p(5 * k).bg(t.popover).text_size(text).text_color(t.foreground)
+      .child(div().px(7 * k).py(4 * k).flex_none().text_size(small).font_semibold().text_color(t.muted).child("Recent workspaces"))
       .child(recent.length
-        ? v_flex().id("recent-list").min_h(0).h(ROW_HEIGHT * Math.min(10, recent.length)).overflow_y_scrollbar().children(recent.map(row))
-        : div().px(7).py(6).text_color(t.muted).child("No recent workspaces"));
+        ? v_flex().id("recent-list").min_h(0).h(rowH * Math.min(this.ui.menu_rows, recent.length)).overflow_y_scrollbar().children(recent.map(row))
+        : div().px(7 * k).py(6 * k).text_color(t.muted).child("No recent workspaces"));
   }
 
   button(t, id, icon, direction, label, available) {
-    const enabled = H.nextIndex(this.history, direction, available) !== null;
-    return div().id(id).size(28).flex_none().flex().items_center().justify_center().rounded(7)
+    const enabled = H.nextIndex(this.history, direction, available) !== null, k = this.ui.scale;
+    return div().id(id).size(28 * k).flex_none().flex().items_center().justify_center().rounded(7 * k)
       .text_color(enabled ? t.foreground : t.dim).opacity(enabled ? 1 : 0.45)
       .when(enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
       .tooltip(`${label} · Right-click for recent workspaces`)
       .on_mouse_down("right", (e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "back-and-forward", kind: "popup", at: e.position, width: 260, props: { recent: this.history.recent } });
+        openOverlay({ mod: "back-and-forward", kind: "popup", at: e.position, width: 260 * k, props: { recent: this.history.recent, ui: this.ui } });
       })
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => this.go(direction, cx))
-      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(18));
+      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(18 * k));
   }
 
   render() {
@@ -132,7 +139,7 @@ export default class BackForward extends View {
     // Outside the status block, capture the press before the editor or diff gets it.
     // Inside, the same gesture goes through the block's own button handlers.
     const press = (e, cx) => this.mouseHistory(e, cx);
-    return h_flex().size_full().bg(t.chrome).px(6).gap(2).items_center()
+    return h_flex().size_full().bg(t.chrome).px(6 * this.ui.scale).gap(2 * this.ui.scale).items_center()
       .on_mouse_down_out(press)
       .on_mouse_down("back", press)
       .on_mouse_down("forward", press)

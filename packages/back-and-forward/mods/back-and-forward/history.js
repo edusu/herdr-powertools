@@ -18,9 +18,9 @@ export function tabExists(step, available) {
   return Boolean(space && space.tabs.some((t) => t.id === step.tab));
 }
 
-/** An empty history. `recent` is the distinct spaces visited, most recent first. */
-export function create() {
-  return { steps: [], index: -1, recent: [], goingTo: null };
+/** An empty history keeping at most `max` steps. `recent` is the distinct spaces visited, most recent first. */
+export function create(max = MAX_STEPS) {
+  return { steps: [], index: -1, recent: [], goingTo: null, max };
 }
 
 // Notes the pane and panel shown now on a step. A missing pane (a layout terminal block has the
@@ -57,7 +57,7 @@ export function follow(h, f, panel, now) {
   if (current && sameTab(current, f)) return remember(current, f, panel) || changed;
   h.steps = h.steps.slice(0, h.index + 1);
   h.steps.push({ space: f.space, tab: f.tab, pane: f.pane ?? null, ...(panel !== undefined ? { panel } : {}) });
-  if (h.steps.length > MAX_STEPS) h.steps.shift();
+  if (h.steps.length > h.max) h.steps.shift();
   h.index = h.steps.length - 1;
   return true;
 }
@@ -92,8 +92,8 @@ const isId = (v) => typeof v === "string" && v.length > 0;
 
 /** A saved history, or an empty one when the text is missing or not one. Steps whose tab is
  *  closed stay: a machine may be offline while Herdr starts, and stepping skips them anyway. */
-export function load(text) {
-  const h = create();
+export function load(text, max = MAX_STEPS) {
+  const h = create(max);
   let saved;
   try { saved = JSON.parse(text ?? "null"); } catch { return h; }
   if (saved?.version !== 1) return h;
@@ -106,7 +106,7 @@ export function load(text) {
     kept.push({ space: s.space, tab: s.tab, pane: isId(s.pane) ? s.pane : null, ...panel });
     if (i <= saved.index) index = kept.length - 1;
   });
-  const drop = Math.max(0, kept.length - MAX_STEPS);
+  const drop = Math.max(0, kept.length - max);
   h.steps = kept.slice(drop);
   h.index = h.steps.length ? Math.max(0, index - drop) : -1;
   if (Array.isArray(saved.recent)) h.recent = [...new Set(saved.recent.filter(isId))].slice(0, MAX_RECENT);

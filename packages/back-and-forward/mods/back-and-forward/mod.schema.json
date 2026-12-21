@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Back and Forward mod.json",
+  "description": "What Herdr reads from Back and Forward's mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "palette": {
+      "type": "array",
+      "description": "Commands the mod adds to the command palette."
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "font_size": {
+          "title": "Font size",
+          "description": "Text size of the Recent workspaces menu, before Scale. Its heading and machine names are 2 px smaller.",
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 32,
+          "x-step": 1,
+          "x-unit": "px",
+          "default": 13
+        },
+        "scale": {
+          "title": "Scale",
+          "description": "Multiplies every size of the arrows and the menu: text, icons, paddings, rows and the menu's width. The Power Tools layout gives the arrows a 76 px block in a 28 px row, so above 1 they need a bigger block.",
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 3,
+          "x-step": 0.1,
+          "default": 1
+        },
+        "history_length": {
+          "title": "History length",
+          "description": "How many tab visits Back and Forward keep. Older ones drop off first.",
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 1000,
+          "x-step": 10,
+          "default": 100
+        },
+        "menu_rows": {
+          "title": "Menu rows",
+          "description": "Recent workspaces the menu shows before it scrolls.",
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 30,
+          "x-step": 1,
+          "default": 10
+        }
+      }
+    }
+  }
+}

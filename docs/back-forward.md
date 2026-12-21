@@ -10,7 +10,18 @@ In the Power Tools layout, point at a terminal and press the mouse’s **Back** 
 
 Switching panes or opening another side panel within one tab updates where you return. Going back and then choosing a different tab starts a new path. Closed tabs are skipped. If a pane has closed, the arrow opens its tab with the pane Herdr selects. If the panel is no longer in the layout, the arrow leaves the panel as it is.
 
-The history keeps up to 100 tab visits and 100 distinct recent workspaces, and survives restarts, layout switches and reloads of the mod. A tab on a machine that is offline stays in the history and is skipped until it is back. **Go Back** and **Go Forward** are also in the command palette. The keys run `back-and-forward.back` and `back-and-forward.forward` from the global section of `keys.json`.
+The history keeps up to 100 tab visits (`history_length`) and 100 distinct recent workspaces, and survives restarts, layout switches and reloads of the mod. A tab on a machine that is offline stays in the history and is skipped until it is back. **Go Back** and **Go Forward** are also in the command palette. The keys run `back-and-forward.back` and `back-and-forward.forward` from the global section of `keys.json`.
+
+## Settings
+
+Better Config shows these, or set them in the `settings` block of the installed `mods/back-and-forward/mod.json`. `mod.schema.json` describes them.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `font_size` | 13 | Text size of the Recent workspaces menu in px, before Scale. Its heading and machine names are 2 px smaller. |
+| `scale` | 1 | Multiplies every size of the arrows and the menu: text, icons, paddings, rows and the menu's width. The Power Tools layout gives the arrows a 76 px block in a 28 px row, so above 1 they need a bigger block. |
+| `history_length` | 100 | How many tab visits Back and Forward keep, from 10 to 1000. |
+| `menu_rows` | 10 | Recent workspaces the menu shows before it scrolls, from 3 to 30. |
 
 Adapted from the MIT-licensed [PostHog mod](https://github.com/PostHog/herdr/tree/8b0be111696030a626c47f90dceb77a579d33768/back-forward).
 
