@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { functionsFrom, view } from "../../../../docs/tests/mod-view.mjs";
 import { oid, sourceEnds } from "./review.js";
+import * as prefs from "./prefs.js";
 
 const script = new URL("./images.js", import.meta.url);
 const { sides } = functionsFrom(script, { oid, sourceEnds }, ["sides"]);
@@ -85,7 +86,7 @@ test("Slider cycles only for a decoded pair and clips the images at the pointer 
     return node;
   }
   const pane = view(new URL("./main.js", import.meta.url), {
-    review: { sourceKey: () => "work" }, settings: () => ({ zoom: 2 }), div: element, h_flex: element, v_flex: element,
+    prefs, review: { sourceKey: () => "work" }, settings: () => ({ zoom: 2 }), div: element, h_flex: element, v_flex: element,
     image: asset => ({ w: width => ({ h: height => { dimensions.push([asset, width, height]); return element(); } }) }),
   });
   const pictures = [{ asset: "old", width: 400, height: 100 }, { asset: "new", width: 200, height: 200 }];

@@ -9,8 +9,10 @@ import { widen } from "./wrap.js";
 // The most lines of one file's diff that are kept, and the longest line.
 export const MOST = 6000, LONG = 2000;
 
-// Text draws a tab as nothing: each is padded to the next 4-column stop.
-export const untab = (text) => (text.includes("\t") ? text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % 4 + 4)) : text);
+// Text draws a tab as nothing: each is padded to the next tab stop (setTabWidth, 4 by default).
+let tab = 4;
+export const setTabWidth = (n) => { tab = n; };
+export const untab = (text) => (text.includes("\t") ? text.replace(/[^\t]*\t/g, (s) => s.slice(0, -1).padEnd((s.length - 1) - (s.length - 1) % tab + tab)) : text);
 export const showLine = (text) => untab(text.length > LONG ? `${text.slice(0, LONG)}…` : text);
 
 // A file's diff as git prints it: { hunks, binary, cut }. A hunk is { old, next (the line

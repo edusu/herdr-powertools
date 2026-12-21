@@ -50,6 +50,23 @@ In the Git panel’s Refs view, right-click the branch you want to read, choose 
 
 You can bind `git-diff.next`, `git-diff.prev`, `git-diff.viewed`, `git-diff.mode`, `git-diff.wrap`, `git-diff.whole`, `git-diff.edit`, `git-diff.files`, `git-diff.toggle-list`, `git-diff.history` and `git-diff.back` in `keys.json`. Use `git-diff.unified`, `git-diff.split`, `git-diff.slider` or `git-diff.auto` to choose a layout directly.
 
+## Settings
+
+The pane's settings are in its `mod.json`, under `settings`, and described in `mod.schema.json` beside it, so Better Config shows them. Herdr reloads the pane when the file is saved.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `font_size` | `11` | The text size in px (9 to 20) of the header, the bars, the buttons and the file or commit list. Smaller and larger texts keep their proportion to it, and rows and buttons grow with it. |
+| `code_font_size` | `0` | The size in px (8 to 28) of the code and line numbers. `0` follows the terminals' text size. |
+| `scale` | `1` | Multiplies the pane's sizes (0.75 to 2): text, code, icons, bars, rows, spacing and the list's width. The file picker and the notes dialog keep their size. |
+| `view` | `"auto"` | How a new pane lays out a file: `"auto"`, `"split"` or `"unified"`. A layout picked in a pane stays its own. |
+| `wrap` | `true` | Whether a new pane wraps long lines. Toggling Wrap in a pane stays its own. |
+| `show_list` | `true` | Whether a new pane shows the file or commit list. Toggling it in a pane stays its own. |
+| `context_lines` | `3` | Unchanged lines around each change (1 to 20). Gaps still expand. |
+| `tab_width` | `4` | Columns a tab character takes (1 to 8). |
+
+A value of the wrong type uses its default, and a number out of its range is brought into it.
+
 ---
 
 [Back to the README](../README.md)

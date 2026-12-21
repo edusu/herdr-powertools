@@ -3,6 +3,7 @@ import test from "node:test";
 import { appendRow, clipPieces, logicalRow, wrapEnds } from "./wrap.js";
 import { showLine, widest, words } from "./diff.js";
 import { colorPieces, language, spans } from "./syntax.js";
+import * as prefs from "./prefs.js";
 import { view } from "../../../../docs/tests/mod-view.mjs";
 
 function parts(text, columns) {
@@ -50,7 +51,7 @@ test("the remembered list choice gives its width back to Auto and survives a nar
   const handle = { new: () => ({}) };
   function open() {
     const pane = view(new URL("./main.js", import.meta.url), {
-      review: {}, checking: () => true, props: () => ({ tab: "one" }), settings: () => ({ zoom: 2 }),
+      prefs, review: {}, checking: () => true, props: () => ({ tab: "one" }), settings: () => ({ zoom: 2 }),
       ScrollHandle: handle, VirtualListScrollHandle: handle, localStorage: { getItem: key => stored.get(key) },
     });
     pane.init(null, { focus_handle() {} });
@@ -87,7 +88,7 @@ test("both unwrapped code cells and the bottom scrollbar share a handle, includi
     return node;
   }
   const pane = view(new URL("./main.js", import.meta.url), {
-    review: {}, settings: () => ({}), div: element, h_flex: element, v_flex: element, Scrollbar: { vertical: element },
+    prefs, review: {}, settings: () => ({}), div: element, h_flex: element, v_flex: element, Scrollbar: { vertical: element },
     v_virtual_list: (_id, count, _height, _key, render) => { render({ start: 0, end: count }); return element(); },
   });
   const pair = text => ({ left: { text, n: 1, kind: "-" }, right: { text, n: 1, kind: "+" } });

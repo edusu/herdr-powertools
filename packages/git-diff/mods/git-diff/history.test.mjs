@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { events, view } from "../../../../docs/tests/mod-view.mjs";
 import * as diff from "./diff.js";
 import * as history from "./history.js";
+import * as prefs from "./prefs.js";
 import * as review from "./review.js";
 import * as syntax from "./syntax.js";
 import * as wrap from "./wrap.js";
@@ -69,7 +70,7 @@ const fixture = (t, { page = history.PAGE, find = history.FIND } = {}) => {
   const scrolled = [];
   let state = {};
   const make = (host = {}) => view(new URL("./main.js", import.meta.url), {
-    diff, review, syntax, wrap, history: { ...history, PAGE: page, FIND: find },
+    diff, prefs, review, syntax, wrap, history: { ...history, PAGE: page, FIND: find },
     exec: async (command, args, o) => exec(command, args, o),
     shared: (key) => state[key] ?? null, setShared: (key, value) => { state[key] = value; },
     watchFolder: () => Object.assign(new Promise(() => {}), { cancel() {} }),

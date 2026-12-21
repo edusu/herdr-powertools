@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Git Diff mod.json",
+  "description": "What Herdr reads from Git Diff's mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "focusable": {
+      "type": "boolean",
+      "description": "Lets pane.go give a shown copy the keyboard."
+    },
+    "palette": {
+      "type": "array",
+      "description": "Entries the command palette offers.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "font_size": {
+          "title": "Font size",
+          "description": "The text size of the bars, buttons and file or commit list. Smaller and larger texts keep their proportion to it.",
+          "type": "number",
+          "minimum": 9,
+          "maximum": 20,
+          "x-step": 0.5,
+          "x-unit": "px",
+          "default": 11
+        },
+        "code_font_size": {
+          "title": "Code font size",
+          "description": "The size of the diff's code and line numbers. 0 follows the terminals' text size.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 28,
+          "x-step": 0.5,
+          "x-unit": "px",
+          "default": 0
+        },
+        "scale": {
+          "title": "Scale",
+          "description": "Multiplies the pane's sizes: text, code, icons, bars, rows, spacing and the list's width.",
+          "type": "number",
+          "minimum": 0.75,
+          "maximum": 2,
+          "x-step": 0.05,
+          "default": 1
+        },
+        "view": {
+          "title": "Layout",
+          "description": "How a new diff pane lays out a file, until you pick another layout in it. Auto shows side by side when the lines fit.",
+          "type": "string",
+          "enum": [
+            "auto",
+            "split",
+            "unified"
+          ],
+          "x-labels": {
+            "auto": "Auto",
+            "split": "Split",
+            "unified": "Unified"
+          },
+          "default": "auto"
+        },
+        "wrap": {
+          "title": "Wrap long lines",
+          "description": "Whether a new diff pane wraps long lines, until you toggle Wrap in it.",
+          "type": "boolean",
+          "default": true
+        },
+        "show_list": {
+          "title": "Show file list",
+          "description": "Whether a new diff pane shows the file or commit list, until you toggle it there. A pane under 700 px hides it anyway.",
+          "type": "boolean",
+          "default": true
+        },
+        "context_lines": {
+          "title": "Context lines",
+          "description": "Unchanged lines shown around each change. Gaps can still be expanded.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20,
+          "default": 3
+        },
+        "tab_width": {
+          "title": "Tab width",
+          "description": "Columns a tab character takes in the code.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 4
+        }
+      }
+    }
+  }
+}
