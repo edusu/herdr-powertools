@@ -50,7 +50,7 @@ function setup(installed, saved = null, failure = null) {
   };
   const state = { new: () => ({ value: () => field, set_value: text => { field = text; }, set_auto_grow() {}, on() {} }) };
   const panel = view(source("main"), {
-    write, nextCommand: () => new Promise(resolve => { command = resolve; }),
+    write, load: async () => ({ scale: 1, font: 12.5, writer: null, forge: true, forgeEvery: 60000, remoteEvery: 8000 }), nextCommand: () => new Promise(resolve => { command = resolve; }),
     localStorage: { getItem: key => key === "writer" ? saved : null },
     props: () => ({}), checking: () => false, git: { parseStatus: () => ({}) },
     TextareaState: state, InputState: state, VirtualListScrollHandle: { new() {} },

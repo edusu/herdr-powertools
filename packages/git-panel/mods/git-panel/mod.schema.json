@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Git Panel mod.json",
+  "description": "What Herdr reads from Git Panel's mod.json, and the settings it takes.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "This file's schema, for editors."
+    },
+    "version": {
+      "type": "string",
+      "description": "The mod's version."
+    },
+    "title": {
+      "type": "string",
+      "description": "The mod's name, as Herdr shows it."
+    },
+    "place": {
+      "enum": [
+        "left",
+        "right",
+        "top",
+        "bottom",
+        "none"
+      ],
+      "description": "Where Herdr first docks the mod. \"none\": only where a layout or another mod puts it."
+    },
+    "size": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Its first size, in pixels."
+    },
+    "palette": {
+      "type": "array",
+      "description": "Entries the command palette offers.",
+      "items": {
+        "type": "object"
+      }
+    },
+    "settings": {
+      "type": "object",
+      "description": "Your changes. A setting left out uses its default.",
+      "additionalProperties": false,
+      "properties": {
+        "font_size": {
+          "title": "Font size",
+          "description": "The panel's text size. Smaller and larger texts (dates, labels) keep their proportion to it.",
+          "type": "number",
+          "minimum": 9,
+          "maximum": 20,
+          "x-step": 0.5,
+          "x-unit": "px",
+          "default": 12.5
+        },
+        "scale": {
+          "title": "Scale",
+          "description": "Multiplies the panel's sizes: text, icons, rows, graph lanes, buttons and spacing.",
+          "type": "number",
+          "minimum": 0.75,
+          "maximum": 2,
+          "x-step": 0.05,
+          "default": 1
+        },
+        "writer": {
+          "title": "Commit message writer",
+          "description": "Who writes a commit message until one is chosen in the sparkle's picker. First installed: Claude Haiku, then Codex GPT-6 Luna, then Copilot Auto.",
+          "type": "string",
+          "enum": [
+            "auto",
+            "claude:haiku",
+            "claude:sonnet",
+            "codex:gpt-6-luna",
+            "codex:gpt-6.1-terra",
+            "copilot:auto",
+            "copilot:gpt-5.3-codex"
+          ],
+          "x-labels": {
+            "auto": "First installed",
+            "claude:haiku": "Claude · Haiku",
+            "claude:sonnet": "Claude · Sonnet",
+            "codex:gpt-6-luna": "Codex · GPT-6 Luna",
+            "codex:gpt-6.1-terra": "Codex · GPT-6.1 Terra",
+            "copilot:auto": "Copilot · Auto",
+            "copilot:gpt-5.3-codex": "Copilot · GPT-5.3 Codex"
+          },
+          "default": "auto"
+        },
+        "forge": {
+          "title": "GitHub and GitLab status",
+          "description": "Read pull requests, workflow runs and pipelines with gh or glab. Off: the panel never asks either service.",
+          "type": "boolean",
+          "default": true
+        },
+        "forge_every": {
+          "title": "GitHub and GitLab interval",
+          "description": "How often pull requests and runs are read again while none is running (at least 10s).",
+          "type": [
+            "string",
+            "integer"
+          ],
+          "format": "duration",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m|h)\\s*$",
+          "default": "60s"
+        },
+        "remote_every": {
+          "title": "Remote refresh interval",
+          "description": "How often a repository on another machine, which can't be watched, is read again (at least 2s).",
+          "type": [
+            "string",
+            "integer"
+          ],
+          "format": "duration",
+          "pattern": "^\\s*\\d+(\\.\\d+)?\\s*(ms|s|m|h)\\s*$",
+          "default": "8s"
+        }
+      }
+    }
+  }
+}

@@ -30,6 +30,7 @@ import * as write from "./write.js";
 import * as checkout from "./checkout.js";
 import { sections, isFolded } from "./refs.js";
 import { layout as lanes, TOP, MID } from "./lanes.js";
+import { load } from "./panel-settings.js";
 
 const MOD = "git-panel";
 // The diff pane and the editor: what they read in shared state.
@@ -38,13 +39,20 @@ const ICON = (name) => `mods/${MOD}/${name}.svg`;
 const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
 const CLAUDE = "#d97757";
 
-// The graph: a row's height, a column's width, the room left of the first column, and the
-// most columns drawn (a wider history is drawn with its last columns on top of each other).
-const ROW = 26, LANE = 12, PAD = 9, LANES = 9;
-// In a row: the circle with the author's initials, and the least room the date has.
-const AVATAR = 16, AGO = 28;
-// About the room a Refs row's buttons take: one with a word on it, and the menu's.
-const ACTS = 100;
+// The most graph columns drawn (a wider history is drawn with its last columns on top of each other).
+const LANES = 9;
+// The `scale` and `font_size` settings (panel-settings.js): z() sizes a length, fz() a text, from
+// what they are at scale 1 and the default 12.5 px. The graph: a row's height, a column's width,
+// the room left of the first column. In a row: the circle with the author's initials, and the
+// least room the date has. About the room a Refs row's buttons take: one with a word on it, and
+// the menu's. Rows grow with a larger font too, so its lines are not clipped.
+let SCALE, FONT, ROW, LANE, PAD, AVATAR, AGO, ACTS;
+const z = (n) => n * SCALE, fz = (n) => n * SCALE * FONT;
+function resize(scale = 1, font = 12.5) {
+  SCALE = scale; FONT = font / 12.5;
+  ROW = z(26) * Math.max(1, FONT); LANE = z(12); PAD = z(9); AVATAR = z(16); AGO = z(28); ACTS = z(100);
+}
+resize();
 // The key of the row for what is not committed yet.
 const WORK = "WORK";
 // Commits read at first, and more with each "Load more".
@@ -56,10 +64,13 @@ const FILES = 300;
 const SPLIT = 0.42, SPLIT_LEAST = 120;
 // How often the timer looks (it does nothing unless something is due), and when a look is due
 // with no word from the folder watch: on this machine, and on another, which has no watch.
-const TICK = 1500, HERE_EVERY = 15000, THERE_EVERY = 8000;
+// THERE_EVERY and HUB_EVERY are the `remote_every` and `forge_every` settings.
+const TICK = 1500, HERE_EVERY = 15000;
+let THERE_EVERY = 8000;
 // GitHub or GitLab is asked this often, and this often while a workflow runs. A repository that is not
 // there is asked about again after a while: a remote may have been added.
-const HUB_EVERY = 60000, HUB_RUNNING = 15000, HUB_AGAIN = 600000;
+const HUB_RUNNING = 15000, HUB_AGAIN = 600000;
+let HUB_EVERY = 60000;
 const NOTE_FOR = 5000;
 // How deep repositories are looked for under the pane's folder, and how long what was found is
 // believed. The depth is that of the `.git` inside one, so 6 finds a repository five folders
@@ -212,6 +223,18 @@ export default class GitPanel extends View {
     this.reset();
     if (typeof p?.hot === "string") this.hot = p.hot;
     if (checking()) return;
+    // Herdr reloads the mod when mod.json changes, so the settings are read once a load.
+    // Until they are, the timer reads nothing: `forge` may say not to ask GitHub or GitLab.
+    cx.spawn(async (cx) => {
+      const s = await load(MOD);
+      resize(s.scale, s.font);
+      THERE_EVERY = s.remoteEvery; HUB_EVERY = s.forgeEvery;
+      this.forge = s.forge;
+      // A writer chosen in the picker wins; the setting picks the one used without a choice.
+      this.writer ??= s.writer;
+      this.tuned = true;
+      cx.notify();
+    });
     this.checkWriters(cx);
     cx.timer.every(TICK, (cx) => this.tick(cx));
     cx.spawn(async (cx) => {
@@ -305,6 +328,7 @@ export default class GitPanel extends View {
   }
 
   tick(cx) {
+    if (!this.tuned) return;
     const now = Date.now();
     if (this.busy && now - this.busyAt > BUSY_MOST) { this.busy = null; cx.notify(); }
     for (const [key, job] of this.writers) {
@@ -325,7 +349,7 @@ export default class GitPanel extends View {
     if (now - this.last < this.cost * 4) return;
     if (this.stale || now - this.last > (this.on ? THERE_EVERY : HERE_EVERY)) this.refresh(cx);
     this.peek(now, cx);
-    if (this.root && now - this.hubAt > (!this.hub?.repo ? HUB_AGAIN : this.hub.running ? HUB_RUNNING : HUB_EVERY)) this.readHub(cx);
+    if (this.forge && this.root && now - this.hubAt > (!this.hub?.repo ? HUB_AGAIN : this.hub.running ? HUB_RUNNING : HUB_EVERY)) this.readHub(cx);
     if (this.note && !this.note.error && now - this.note.at > NOTE_FOR) { this.note = null; cx.notify(); }
   }
 
@@ -1099,7 +1123,7 @@ export default class GitPanel extends View {
     const palette = [t.ansi4, t.ansi2, t.ansi5, t.ansi3, t.ansi6, t.ansi1, t.ansi12, t.ansi10, t.ansi13, t.ansi11, t.ansi14, t.ansi9];
     const color = palette[Math.abs(git.hash(name)) % palette.length];
     return div().flex_none().w(AVATAR).h(AVATAR).rounded(AVATAR / 2).bg(color + "30").flex().items_center().justify_center()
-      .text_size(8.5).font_semibold().text_color(color).child(git.initials(name));
+      .text_size(fz(8.5)).font_semibold().text_color(color).child(git.initials(name));
   }
 
   // One line of the graph, as a shape. The same few shapes make every row, so each is made
@@ -1108,7 +1132,7 @@ export default class GitPanel extends View {
     const id = `${x1},${y1},${x2},${y2},${loose}`;
     let p = this.paths.get(id);
     if (!p) {
-      const b = PathBuilder.stroke(1.5).move_to(x1, y1);
+      const b = PathBuilder.stroke(z(1.5)).move_to(x1, y1);
       if (x1 === x2) b.line_to(x2, y2);
       // Into a commit from above, the line leaves straight down and arrives level; out of
       // one to below, it leaves level and arrives straight down.
@@ -1131,22 +1155,23 @@ export default class GitPanel extends View {
     }
     const work = commit.sha === WORK, merge = commit.parents.length > 1;
     // HEAD is a ring; what is not committed, and a merge, are hollow; the rest are dots.
-    if (head) el.child(div().absolute().left(cx - 5).top(ROW / 2 - 5).w(10).h(10).rounded(5).bg(t.background).border(2).border_color(color));
-    else if (work || merge) el.child(div().absolute().left(cx - 4).top(ROW / 2 - 4).w(8).h(8).rounded(4).bg(t.background).border(1.5).border_color(color));
-    else el.child(div().absolute().left(cx - 3.5).top(ROW / 2 - 3.5).w(7).h(7).rounded(3.5).bg(color));
+    const dot = (r) => div().absolute().left(cx - z(r)).top(ROW / 2 - z(r)).w(z(r * 2)).h(z(r * 2)).rounded(z(r));
+    if (head) el.child(dot(5).bg(t.background).border(2).border_color(color));
+    else if (work || merge) el.child(dot(4).bg(t.background).border(1.5).border_color(color));
+    else el.child(dot(3.5).bg(color));
     return el;
   }
 
   pill(p, t, color) {
-    const el = h_flex().flex_shrink(1).min_w(28).max_w(104).h(17).px(5).gap(3).items_center().rounded(4).text_size(10.5);
+    const el = h_flex().flex_shrink(1).min_w(z(28)).max_w(z(104)).h(z(17)).px(z(5)).gap(z(3)).items_center().rounded(z(4)).text_size(fz(10.5));
     if (p.kind === "tag") el.border_1().border_color(t.border).text_color(t.muted);
     else if (p.current) el.bg(color).text_color(t.background).font_semibold();
     else if (p.kind === "head") el.border_1().border_color(color).text_color(t.foreground);
     else el.border_1().border_color(t.border).text_color(t.muted);
     if (branchPill(p)) el.id(`git-graph-branch-${p.kind}-${p.name}`).tooltip(p.name);
-    if (p.kind === "tag") el.child(svg(ICON("tag")).size(9).flex_none());
+    if (p.kind === "tag") el.child(svg(ICON("tag")).size(z(9)).flex_none());
     el.child(div().min_w(0).truncate().child(p.name));
-    if (p.synced) el.child(svg(ICON("remote")).size(9).flex_none().opacity(0.75));
+    if (p.synced) el.child(svg(ICON("remote")).size(z(9)).flex_none().opacity(0.75));
     return el;
   }
 
@@ -1159,24 +1184,24 @@ export default class GitPanel extends View {
     // subject and ref labels can shrink around the lanes and trailing marks.
     const zoom = Number(settings()?.zoom) || 1;
     const wide = this.scroll?.viewport_size?.().width || (this.size?.width ?? 0) / zoom;
-    const el = h_flex().w(wide > 0 ? wide : "auto").max_w_full().min_w(0).overflow_hidden().h(ROW).flex_none().pr(10).gap(6).items_center().when(selected, (e) => e.bg(t.selected))
+    const el = h_flex().w(wide > 0 ? wide : "auto").max_w_full().min_w(0).overflow_hidden().h(ROW).flex_none().pr(z(10)).gap(z(6)).items_center().when(selected, (e) => e.bg(t.selected))
       .child(this.cell(row, c, t, c.sha === this.status.oid));
     // Limit the ref labels to about half the row and let them shrink further on crowded rows.
-    if (pills.length) el.child(h_flex().flex_shrink(1).min_w(0).max_w("52%").gap(4).items_center().overflow_hidden()
+    if (pills.length) el.child(h_flex().flex_shrink(1).min_w(0).max_w("52%").gap(z(4)).items_center().overflow_hidden()
       .children(pills.slice(0, 2).map((p) => this.pill(p, t, this.color(t, row.color))))
-      .when(pills.length > 2, (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`+${pills.length - 2}`))));
+      .when(pills.length > 2, (e) => e.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(`+${pills.length - 2}`))));
     if (work) {
       const n = this.status.staged.length + this.status.unstaged.length;
       el.child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`Uncommitted changes (${n})`));
     } else {
       el.child(div().flex_1().min_w(0).truncate().text_color(c.parents.length > 1 ? t.muted : t.foreground).child(c.subject));
       // Which end of a comparison the row is: both are selected and look the same.
-      if (end) el.child(div().flex_none().text_size(10).text_color(t.accent).child(end));
-      if (runState) el.child(div().flex_none().w(6).h(6).rounded(3).bg(checkColor(t, runState)));
+      if (end) el.child(div().flex_none().text_size(fz(10)).text_color(t.accent).child(end));
+      if (runState) el.child(div().flex_none().w(z(6)).h(z(6)).rounded(z(3)).bg(checkColor(t, runState)));
       // The author, then the date in a column of its own width: the circles line up down
       // the list, whatever the dates are.
       el.child(this.author(c.author, t));
-      el.child(div().flex_none().min_w(AGO).flex().justify_end().text_size(10.5).text_color(t.dim).child(git.ago(c.time)));
+      el.child(div().flex_none().min_w(AGO).flex().justify_end().text_size(fz(10.5)).text_color(t.dim).child(git.ago(c.time)));
     }
     return el;
   }
@@ -1186,7 +1211,7 @@ export default class GitPanel extends View {
     // Its count, keys and lane geometry must all come from the same read.
     const commits = this.commits, rows = this.rows, pills = this.pills, n = commits.length, root = this.root, on = this.on;
     const pair = this.pair(), end = (sha) => (!pair ? null : sha === pair.from.sha ? "from" : sha === pair.to.sha ? "to" : null);
-    if (!n) return div().flex_1().min_h(0).p(14).text_color(t.dim).child(this.error ?? (this.loading ? "Reading the repository…" : "No commits yet"));
+    if (!n) return div().flex_1().min_h(0).p(z(14)).text_color(t.dim).child(this.error ?? (this.loading ? "Reading the repository…" : "No commits yet"));
     return v_flex().flex_1().min_h(0)
       // The wheel near the end reads the next page; the "Load more" row is there as well.
       .child(div().flex_1().min_h(0).relative()
@@ -1223,7 +1248,7 @@ export default class GitPanel extends View {
             }
           }))
         .child(Scrollbar.vertical("git-panel").viewport_from_layout().absolute().inset_0()))
-      .when(this.more, (el) => el.child(h_flex().id("git-more").flex_none().h(26).px(12).items_center().border_t(1).border_color(t.border).text_size(11.5).text_color(t.muted).cursor_pointer()
+      .when(this.more, (el) => el.child(h_flex().id("git-more").flex_none().h(z(26)).px(z(12)).items_center().border_t(1).border_color(t.border).text_size(fz(11.5)).text_color(t.muted).cursor_pointer()
         .hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.loadMore(cx))
         .child(this.paged === this.limit ? `${n} commits shown · Load more` : `${n} commits shown · Loading more…`)));
   }
@@ -1231,11 +1256,11 @@ export default class GitPanel extends View {
   // A small button with an icon: `o.label` beside it, `o.spin` while it runs.
   button(t, id, icon, tip, act, o = {}) {
     const off = Boolean(o.off || this.busy);
-    return h_flex().id(id).flex_none().h(24).px(o.label ? 6 : 5).gap(3).items_center().rounded(6).text_size(11).text_color(off ? t.dim : t.muted).tooltip(tip)
+    return h_flex().id(id).flex_none().h(z(24)).px(z(o.label ? 6 : 5)).gap(z(3)).items_center().rounded(z(6)).text_size(fz(11)).text_color(off ? t.dim : t.muted).tooltip(tip)
       .when(!off, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
       // A button in a row: the click is not the row's too.
       .on_click((_e, cx) => { cx.stop_propagation(); if (!off && this.settled()) act(cx); cx.notify(); })
-      .child(o.spin ? svg(CHROME("spinner")).size(13).flex_none().spin(900) : svg(icon).size(13).flex_none())
+      .child(o.spin ? svg(CHROME("spinner")).size(z(13)).flex_none().spin(900) : svg(icon).size(z(13)).flex_none())
       .when(Boolean(o.label), (e) => e.child(div().child(o.label)));
   }
 
@@ -1246,20 +1271,20 @@ export default class GitPanel extends View {
     const survey = this.surveys.get(this.folder()), repos = survey?.repos ?? [], many = Boolean(this.root) && repos.length > 1;
     const states = many ? this.states(survey) : {}, strip = many && repos.length <= STRIP_MOST;
     const branch = st.branch ?? (st.oid ? `detached at ${short(st.oid)}` : this.root ? "no commits yet" : "");
-    const tab = (view, label) => div().id(`git-view-${view}`).px(9).h(22).flex().items_center().rounded(6).text_size(11.5).cursor_pointer()
+    const tab = (view, label) => div().id(`git-view-${view}`).px(z(9)).h(z(22)).flex().items_center().rounded(z(6)).text_size(fz(11.5)).cursor_pointer()
       .when(this.view === view, (e) => e.bg(t.selected).text_color(t.foreground)).when(this.view !== view, (e) => e.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
       .on_click((_e, cx) => { this.setView(view); cx.notify(); }).child(label);
     const bare = this.bare;
     return v_flex().flex_none().when(!bare, (e) => e.border_b(1).border_color(t.border))
-      .child(h_flex().id("git-head").h(bare ? 32 : 42).px(14).gap(6).items_center()
+      .child(h_flex().id("git-head").h(z(bare ? 32 : 42)).px(z(14)).gap(z(6)).items_center()
         .on_mouse_down("right", () => this.menu({ kind: "repo", name }))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Git Panel"))
         .child(many
-          ? h_flex().id("git-repo").flex_shrink(1).min_w(0).h(24).px(6).gap(3).items_center().rounded(6).text_size(11.5).text_color(t.muted).cursor_pointer().tooltip(`${repos.length} repositories here: choose which one to show`)
+          ? h_flex().id("git-repo").flex_shrink(1).min_w(0).h(z(24)).px(z(6)).gap(z(3)).items_center().rounded(z(6)).text_size(fz(11.5)).text_color(t.muted).cursor_pointer().tooltip(`${repos.length} repositories here: choose which one to show`)
             .hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_click(() => this.menu({ kind: "repos", repos, base: survey.base, states }))
-            .child(div().min_w(0).truncate().child(name)).child(svg(CHROME("chevron-down")).size(11).flex_none())
-          : div().flex_shrink(1).min_w(0).truncate().text_size(11.5).text_color(t.dim).child(name))
+            .child(div().min_w(0).truncate().child(name)).child(svg(CHROME("chevron-down")).size(z(11)).flex_none())
+          : div().flex_shrink(1).min_w(0).truncate().text_size(fz(11.5)).text_color(t.dim).child(name))
         .child(div().flex_1())
         .when(Boolean(this.root), (e) => e
           .child(this.button(t, "git-fetch", ICON("fetch"), "Fetch every remote", (cx) => this.ask({ op: "fetch" }, cx), { spin: this.busy === "fetch" }))
@@ -1267,18 +1292,18 @@ export default class GitPanel extends View {
             { off: !h?.upstream || h.gone, label: st.behind ? String(st.behind) : null, spin: this.busy === "pull" }))
           .child(this.button(t, "git-push", ICON("up"), to ? `Push to ${to.label}` : "No remote to push to", (cx) => this.push(cx),
             { off: !to, label: st.ahead ? String(st.ahead) : null, spin: this.busy === "push" }))))
-      .when(strip, (e) => e.child(h_flex().flex_wrap().px(12).pb(6).gap(4).children(repos.map((r, i) => this.chip(t, r, i, states[r.root])))))
-      .when(Boolean(this.root), (e) => e.child(h_flex().h(32).px(12).pb(6).gap(8).items_center()
-        .child(h_flex().id("git-branch-picker-button").flex_1().min_w(0).h(24).px(4).gap(5).items_center().rounded(6)
-          .text_size(12).text_color(t.muted).tooltip("Switch branch…").cursor_pointer()
+      .when(strip, (e) => e.child(h_flex().flex_wrap().px(z(12)).pb(z(6)).gap(z(4)).children(repos.map((r, i) => this.chip(t, r, i, states[r.root])))))
+      .when(Boolean(this.root), (e) => e.child(h_flex().h(z(32)).px(z(12)).pb(z(6)).gap(z(8)).items_center()
+        .child(h_flex().id("git-branch-picker-button").flex_1().min_w(0).h(z(24)).px(z(4)).gap(z(5)).items_center().rounded(z(6))
+          .text_size(fz(12)).text_color(t.muted).tooltip("Switch branch…").cursor_pointer()
           .hover((e) => e.bg(t.hover)).on_click(() => this.branches())
-          .child(svg(CHROME("git-branch")).size(12).flex_none())
+          .child(svg(CHROME("git-branch")).size(z(12)).flex_none())
           .child(div().min_w(0).truncate().text_color(t.foreground).child(branch))
-          .child(svg(CHROME("chevron-down")).size(10).flex_none())
+          .child(svg(CHROME("chevron-down")).size(z(10)).flex_none())
           .when(Boolean(h?.gone), (x) => x.child(missingUpstreamBadge(t, h))))
-        .child(h_flex().flex_none().p(2).gap(2).rounded(8).bg(t.raised).child(tab("graph", "Graph")).child(tab("refs", "Refs")))))
-      .when(Boolean(this.state), (e) => e.child(div().px(14).py(5).text_size(11.5).bg(t.blocked + "22").text_color(t.foreground).child(`${this.state} in progress: finish or abort it in a terminal. Actions wait until then.`)))
-      .when(Boolean(note), (e) => e.child(h_flex().id("git-note").px(14).py(5).gap(8).items_start().text_size(11.5)
+        .child(h_flex().flex_none().p(z(2)).gap(z(2)).rounded(z(8)).bg(t.raised).child(tab("graph", "Graph")).child(tab("refs", "Refs")))))
+      .when(Boolean(this.state), (e) => e.child(div().px(z(14)).py(z(5)).text_size(fz(11.5)).bg(t.blocked + "22").text_color(t.foreground).child(`${this.state} in progress: finish or abort it in a terminal. Actions wait until then.`)))
+      .when(Boolean(note), (e) => e.child(h_flex().id("git-note").px(z(14)).py(z(5)).gap(z(8)).items_start().text_size(fz(11.5))
         .text_color(note.error ? t.ansi1 : t.muted)
         .child(v_flex().flex_1().min_w(0).child(note.error ?? note.text ?? "")
           .when(Boolean(note.checkout), (x) => x.child(this.button(t, "git-note-checkout", ICON("open"), `Find an open terminal on ${note.checkout}`,
@@ -1296,32 +1321,32 @@ export default class GitPanel extends View {
   chip(t, r, i, st) {
     const shown = r.root === this.root;
     const tip = [r.root, st?.branch ? `on ${st.branch}` : null, st ? (st.changes ? `${st.changes} changed` : "nothing to commit") : null].filter(Boolean).join(" · ");
-    return h_flex().id(`git-chip-${i}`).flex_none().max_w(170).h(22).px(7).gap(4).items_center().rounded(6).text_size(11.5).cursor_pointer().tooltip(tip)
+    return h_flex().id(`git-chip-${i}`).flex_none().max_w(z(170)).h(z(22)).px(z(7)).gap(z(4)).items_center().rounded(z(6)).text_size(fz(11.5)).cursor_pointer().tooltip(tip)
       .when(shown, (e) => e.bg(t.selected).text_color(t.foreground))
       .when(!shown, (e) => e.text_color(t.muted).hover((x) => x.bg(t.hover).text_color(t.foreground)))
       .on_click((_e, cx) => { if (!shown) { this.choose(r.root); this.refresh(cx); } cx.notify(); })
       .child(div().min_w(0).truncate().child(base(r.root)))
-      .when(Boolean(st?.changes), (e) => e.child(div().flex_none().w(6).h(6).rounded(3).bg(t.blocked)))
-      .when(Boolean(st?.ahead), (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`↑${st.ahead}`)))
-      .when(Boolean(st?.behind), (e) => e.child(div().flex_none().text_size(10.5).text_color(t.dim).child(`↓${st.behind}`)));
+      .when(Boolean(st?.changes), (e) => e.child(div().flex_none().w(z(6)).h(z(6)).rounded(z(3)).bg(t.blocked)))
+      .when(Boolean(st?.ahead), (e) => e.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(`↑${st.ahead}`)))
+      .when(Boolean(st?.behind), (e) => e.child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(`↓${st.behind}`)));
   }
 
   // A heading of the Refs view: a line above every one but the first, then what the section
   // is and how many it has. A click folds it, but not while a filter holds every section open.
   section(t, s, first, filtering) {
     const count = s.count === s.total ? String(s.total) : `${s.count} of ${s.total}`;
-    const head = h_flex().id(`git-sec-${s.name}`).h(ROW).pl(8).pr(2).gap(6).items_center().rounded(6).text_size(11).text_color(t.muted)
+    const head = h_flex().id(`git-sec-${s.name}`).h(ROW).pl(z(8)).pr(z(2)).gap(z(6)).items_center().rounded(z(6)).text_size(fz(11)).text_color(t.muted)
       .when(!filtering, (e) => e.cursor_pointer().hover((x) => x.text_color(t.foreground)).on_click((_e, cx) => { this.fold(s.name); cx.notify(); }))
-      .child(svg(CHROME(s.open ? "chevron-down" : "chevron-right")).size(11).flex_none().text_color(t.dim))
+      .child(svg(CHROME(s.open ? "chevron-down" : "chevron-right")).size(z(11)).flex_none().text_color(t.dim))
       .child(div().flex_none().font_medium().child(s.label.toUpperCase()))
       // A remote's name as it is written: names differ by their case.
-      .when(Boolean(s.title), (e) => e.child(div().flex_shrink(1).min_w(0).truncate().text_size(11.5).child(s.title)))
+      .when(Boolean(s.title), (e) => e.child(div().flex_shrink(1).min_w(0).truncate().text_size(fz(11.5)).child(s.title)))
       .child(div().flex_none().text_color(t.dim).child(count))
       .child(div().flex_1());
     if (s.kind === "heads" && this.status.oid) {
       head.child(this.button(t, "git-new-branch", CHROME("plus"), "New branch from the current commit…", () => this.name({ what: "branch", at: this.status.oid, go: true })));
     }
-    return v_flex().flex_none().when(!first, (e) => e.mt(6).pt(6).border_t(1).border_color(t.border)).child(head);
+    return v_flex().flex_none().when(!first, (e) => e.mt(z(6)).pt(z(6)).border_t(1).border_color(t.border)).child(head);
   }
 
   // One line of the Refs view: an icon, a name, what is said of it in a dimmer hand, and its
@@ -1330,36 +1355,36 @@ export default class GitPanel extends View {
   // without it a long list was squeezed into the room there was, with nothing to scroll.
   line(t, id, o) {
     const hot = this.hot === id && Boolean(o.acts);
-    return h_flex().id(id).flex_none().w_full().min_w(0).overflow_hidden().h(ROW).pl(27).pr(hot ? 2 : 8).gap(7).items_center().rounded(6).cursor_pointer()
+    return h_flex().id(id).flex_none().w_full().min_w(0).overflow_hidden().h(ROW).pl(z(27)).pr(z(hot ? 2 : 8)).gap(z(7)).items_center().rounded(z(6)).cursor_pointer()
       .when(Boolean(o.selected), (e) => e.bg(t.selected)).hover((s) => s.bg(t.hover))
       .on_click((e, cx) => { (e.click_count > 1 && o.twice ? o.twice : o.click)?.(cx); cx.notify(); })
       .on_mouse_down("right", () => o.menu?.())
       .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
-      .child(svg(o.icon).size(12).flex_none().text_color(o.tint ?? t.dim))
+      .child(svg(o.icon).size(z(12)).flex_none().text_color(o.tint ?? t.dim))
       .child(div().flex_shrink(1).min_w(0).truncate().when(Boolean(o.strong), (e) => e.font_medium()).child(o.name))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(o.sub?.(hot) ?? ""))
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(o.sub?.(hot) ?? ""))
       .children(o.keep ?? [])
       .children(hot ? o.acts() : o.after ?? []);
   }
 
   // A pull request's number, with the state of its checks.
   pr(t, pr) {
-    return h_flex().flex_none().gap(3).items_center().text_size(10.5).text_color(pr.draft ? t.dim : t.muted)
+    return h_flex().flex_none().gap(z(3)).items_center().text_size(fz(10.5)).text_color(pr.draft ? t.dim : t.muted)
       .when(Boolean(pr.failure), (el) => el.id(`ci-pr-${pr.number}`).cursor_pointer()
         .tooltip(pr.failure.id ? `Show ${this.words.step.toLowerCase()}` : "Open failed check")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => { cx.stop_propagation(); this.ask({ op: "failure", run: { ...pr.failure, url: pr.failure.url || pr.url } }, cx); }))
       .child(div().child(`${this.words.sign}${pr.number}`))
-      .when(Boolean(pr.checks), (e) => e.child(div().w(6).h(6).rounded(3).bg(checkColor(t, pr.checks))));
+      .when(Boolean(pr.checks), (e) => e.child(div().w(z(6)).h(z(6)).rounded(z(3)).bg(checkColor(t, pr.checks))));
   }
 
   // The Refs view's filter: it stays above the list, which scrolls under it.
   finder(t) {
-    return h_flex().flex_none().px(12).pt(this.bare ? 0 : 8).pb(6)
-      .child(h_flex().id("git-find").flex_1().min_w(0).h(28).pl(8).pr(2).gap(6).items_center().rounded(8).border_1().border_color(this.finding ? t.accent : t.border).cursor_text()
+    return h_flex().flex_none().px(z(12)).pt(this.bare ? 0 : 8).pb(z(6))
+      .child(h_flex().id("git-find").flex_1().min_w(0).h(z(28)).pl(z(8)).pr(z(2)).gap(z(6)).items_center().rounded(z(8)).border_1().border_color(this.finding ? t.accent : t.border).cursor_text()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .child(svg(CHROME("search")).size(13).flex_none().text_color(t.dim))
-        .child(div().flex_1().min_w(0).child(Input.new(this.find).w_full().text_size(12).text_color(t.foreground)))
+        .child(svg(CHROME("search")).size(z(13)).flex_none().text_color(t.dim))
+        .child(div().flex_1().min_w(0).child(Input.new(this.find).w_full().text_size(fz(12)).text_color(t.foreground)))
         .when(Boolean(this.query), (e) => e.child(this.button(t, "git-find-clear", CHROME("x"), "Clear the filter", () => this.filter("")))));
   }
 
@@ -1374,17 +1399,17 @@ export default class GitPanel extends View {
       { heads: this.heads, remotes: this.remotes, remoteNames: this.remoteNames, tags: this.tags, stashes: this.stashes, branch: st.branch, head: st.oid, merged: this.merged },
       { query: this.query, folded: this.folded, all: this.all });
     const zoom = Number(settings()?.zoom) || 1, wide = (this.size?.width ?? 0) / zoom;
-    const small = (text, color, tip) => { const el = div().flex_none().text_size(10.5).text_color(color ?? t.dim).child(text); return tip ? el.tooltip(tip) : el; };
+    const small = (text, color, tip) => { const el = div().flex_none().text_size(fz(10.5)).text_color(color ?? t.dim).child(text); return tip ? el.tooltip(tip) : el; };
     // The date in a column of its own width, as in the graph: the marks before it line up.
-    const ago = (time) => div().flex_none().min_w(AGO).flex().justify_end().text_size(10.5).text_color(t.dim).child(git.ago(time));
+    const ago = (time) => div().flex_none().min_w(AGO).flex().justify_end().text_size(fz(10.5)).text_color(t.dim).child(git.ago(time));
     // What is said after a name is left out where only a few letters of it would fit: with the
     // row's marks, and with its buttons while the pointer is on it. Widths are guessed from
     // the number of letters: `marks` is the text of what follows, `kept` of what stays.
-    const width = (texts) => texts.reduce((n, m) => n + m.length * 5.6 + 7, 0);
+    const width = (texts) => texts.reduce((n, m) => n + fz(m.length * 5.6) + z(7), 0);
     const sub = (text, name, marks = [], kept = []) => (hot) => {
-      const room = wide - 80 - name.length * 6.8 - width(kept) - (hot ? ACTS : AGO + width(marks));
+      const room = wide - z(80) - fz(name.length * 6.8) - width(kept) - (hot ? ACTS : AGO + width(marks));
       // A short one is said whole or not at all; of a long one, a good part or nothing.
-      return text && room >= Math.min(100, text.length * 5.8 + 4) ? text : "";
+      return text && room >= Math.min(z(100), fz(text.length * 5.8) + z(4)) ? text : "";
     };
     const selected = (sha) => this.sel?.kind === "commit" && (this.sel.sha === sha || this.sel.other === sha);
     const more = (id, menu) => this.button(t, `${id}-more`, ICON("more"), "More actions", () => menu());
@@ -1456,17 +1481,17 @@ export default class GitPanel extends View {
           }));
         }
       }
-      if (s.more) out.push(div().id(`git-all-${s.name}`).flex_none().h(24).pl(46).flex().items_center().text_size(11).text_color(t.dim).cursor_pointer().hover((x) => x.text_color(t.foreground))
+      if (s.more) out.push(div().id(`git-all-${s.name}`).flex_none().h(z(24)).pl(z(46)).flex().items_center().text_size(fz(11)).text_color(t.dim).cursor_pointer().hover((x) => x.text_color(t.foreground))
         .on_click((_e, cx) => { this.all[s.name] = true; cx.notify(); }).child(`Show all ${s.count}`));
     });
-    if (!list.length) out.push(div().flex_none().px(8).py(10).text_size(12).text_color(t.dim)
+    if (!list.length) out.push(div().flex_none().px(z(8)).py(z(10)).text_size(fz(12)).text_color(t.dim)
       .child(filtering ? `No branch, tag or stash matches “${this.query.trim()}”` : this.loading ? "Reading the repository…" : "No branches yet"));
     // The mouse's back button goes back to the graph.
     return v_flex().id("git-refs-view").flex_1().min_h(0)
       .on_mouse_down("back", (_e, cx) => { this.setView("graph"); cx.notify(); })
       .child(this.finder(t))
       .child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("git-refs").absolute().inset_0().overflow_y_scroll().px(6).pb(6).children(out))
+        .child(v_flex().id("git-refs").absolute().inset_0().overflow_y_scroll().px(z(6)).pb(z(6)).children(out))
         .child(Scrollbar.vertical("git-refs").absolute().inset_0()));
   }
 
@@ -1474,20 +1499,20 @@ export default class GitPanel extends View {
   // `o.act` is a button shown while the pointer is on the row.
   file(t, id, f, o) {
     const hot = this.hot === id, dir = parent(f.path);
-    return h_flex().id(id).h(25).flex_none().px(8).gap(7).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+    return h_flex().id(id).h(z(25)).flex_none().px(z(8)).gap(z(7)).items_center().rounded(z(6)).cursor_pointer().hover((s) => s.bg(t.hover))
       .on_click((_e, cx) => { if (this.settled()) o.click(); cx.notify(); })
       .on_mouse_down("right", () => o.menu?.())
       .on_hover((hovered, cx) => { if (hovered) this.hot = id; else if (this.hot === id) this.hot = null; cx.notify(); })
-      .child(div().w(10).flex_none().text_size(11).text_color(markColor(t, f.mark)).child(f.mark))
-      .child(div().flex_none().max_w(190).truncate().child(base(f.path)))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(dir))
+      .child(div().w(z(10)).flex_none().text_size(fz(11)).text_color(markColor(t, f.mark)).child(f.mark))
+      .child(div().flex_none().max_w(z(190)).truncate().child(base(f.path)))
+      .child(div().flex_1().min_w(0).truncate().text_size(fz(11)).text_color(t.dim).child(dir))
       .when(hot && Boolean(o.act), (e) => e.child(this.button(t, `${id}-act`, o.act.icon, o.act.tip, o.act.run)))
-      .when(!(hot && o.act) && f.add > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi2).child(`+${f.add}`)))
-      .when(!(hot && o.act) && f.del > 0, (e) => e.child(div().flex_none().text_size(11).text_color(t.ansi1).child(`−${f.del}`)));
+      .when(!(hot && o.act) && f.add > 0, (e) => e.child(div().flex_none().text_size(fz(11)).text_color(t.ansi2).child(`+${f.add}`)))
+      .when(!(hot && o.act) && f.del > 0, (e) => e.child(div().flex_none().text_size(fz(11)).text_color(t.ansi1).child(`−${f.del}`)));
   }
 
   heading(t, label, after) {
-    return h_flex().h(24).flex_none().px(8).gap(6).items_center().text_size(11).text_color(t.dim).child(div().flex_1().child(label.toUpperCase())).children(after ?? []);
+    return h_flex().h(z(24)).flex_none().px(z(8)).gap(z(6)).items_center().text_size(fz(11)).text_color(t.dim).child(div().flex_1().child(label.toUpperCase())).children(after ?? []);
   }
 
   writerButton(t, total) {
@@ -1497,13 +1522,13 @@ export default class GitPanel extends View {
     const label = this.checkingWriters && !this.writing ? "Checking writers…" : who?.label ?? "Set up writer…";
     const tip = this.writing ? `${who.label} is writing…` : problem ?? `Send the diff to ${who.label}. Right-click to choose who writes`;
     return h_flex().min_w(0).items_center()
-      .child(h_flex().id("git-write").min_w(0).h(24).px(5).gap(4).items_center().rounded(6).text_size(11.5)
+      .child(h_flex().id("git-write").min_w(0).h(z(24)).px(z(5)).gap(z(4)).items_center().rounded(z(6)).text_size(fz(11.5))
         .text_color(this.writing ? t.accent : total ? t.muted : t.dim).tooltip(tip)
         .when(Boolean(total) && !this.writing && !this.checkingWriters, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
         .on_click((_e, cx) => { cx.stop_propagation(); this.generate(cx); cx.notify(); })
         .on_mouse_down("right", () => this.chooseWriter())
-        .child(this.writing ? svg(CHROME("spinner")).size(13).spin(900) : svg(ICON("write")).size(13).flex_none())
-        .when(Boolean(who), (e) => e.child(svg(who.tool === "copilot" ? "icons/copilot.svg" : ICON(who.tool)).size(11).flex_none()
+        .child(this.writing ? svg(CHROME("spinner")).size(z(13)).spin(900) : svg(ICON("write")).size(z(13)).flex_none())
+        .when(Boolean(who), (e) => e.child(svg(who.tool === "copilot" ? "icons/copilot.svg" : ICON(who.tool)).size(z(11)).flex_none()
           .when(who.tool === "claude", (icon) => icon.text_color(CLAUDE))))
         .child(div().min_w(0).truncate().child(label)))
       .child(this.button(t, "git-choose-writer", CHROME("chevron-down"), "Choose commit-message writer", () => this.chooseWriter()));
@@ -1528,7 +1553,7 @@ export default class GitPanel extends View {
         ? { icon: CHROME("minus"), tip: "Unstage", run: (cx) => this.ask({ op: "unstage", paths: [f.path], expect: here }, cx) }
         : { icon: CHROME("plus"), tip: "Stage", run: (cx) => this.ask({ op: "stage", paths: [f.path], expect: here }, cx) },
     }));
-    const more = (files) => (files.length > FILES ? [div().px(8).h(22).text_size(11).text_color(t.dim).child(`and ${files.length - FILES} more`)] : []);
+    const more = (files) => (files.length > FILES ? [div().px(z(8)).h(z(22)).text_size(fz(11)).text_color(t.dim).child(`and ${files.length - FILES} more`)] : []);
     if (st.staged.length) {
       rows.push(this.heading(t, `Staged · ${st.staged.length}`, [this.button(t, "git-unstage-all", CHROME("minus"), "Unstage all", (cx) => this.ask({ op: "unstage", expect: here }, cx))]));
       rows.push(...list("staged", st.staged), ...more(st.staged));
@@ -1540,28 +1565,28 @@ export default class GitPanel extends View {
       ]));
       rows.push(...list("unstaged", st.unstaged), ...more(st.unstaged));
     }
-    if (!total) rows.push(div().px(8).py(10).text_size(12).text_color(t.dim).child("Committed. Nothing else to commit."));
+    if (!total) rows.push(div().px(z(8)).py(z(10)).text_size(fz(12)).text_color(t.dim).child("Committed. Nothing else to commit."));
     return v_flex().size_full().min_h(0)
       .child(div().flex_1().min_h(0).relative()
-        .child(v_flex().id("git-work").absolute().inset_0().overflow_y_scroll().p(6).children(rows))
+        .child(v_flex().id("git-work").absolute().inset_0().overflow_y_scroll().p(z(6)).children(rows))
         .child(Scrollbar.vertical("git-work").absolute().inset_0()))
       .when(Boolean(this.drafts.get(this.draftKey)?.suggestion), el => el.child(
-        h_flex().px(10).pt(4).child(this.button(t, "git-use-generated", ICON("write"), "Replace the draft with the generated message",
+        h_flex().px(z(10)).pt(z(4)).child(this.button(t, "git-use-generated", ICON("write"), "Replace the draft with the generated message",
           () => this.useGenerated(), { label: "Use generated message" }))))
-      .child(v_flex().flex_none().px(10).pt(10).border_t(1).border_color(t.border)
-        .child(h_flex().id("git-message").min_w(0).min_h(32).px(10).py(6).items_start().rounded(8).border_1().border_color(this.typing ? t.accent : t.border).cursor_text()
+      .child(v_flex().flex_none().px(z(10)).pt(z(10)).border_t(1).border_color(t.border)
+        .child(h_flex().id("git-message").min_w(0).min_h(z(32)).px(z(10)).py(z(6)).items_start().rounded(z(8)).border_1().border_color(this.typing ? t.accent : t.border).cursor_text()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           // Cmd+Enter (Ctrl+Enter on Windows and Linux), should the field pass it on instead of saying "submit".
           .on_key_down((e, cx) => { if (e.key === "enter" && (app()?.platform === "macos" ? e.modifiers?.platform : e.modifiers?.control)) { this.commit(cx); cx.stop_propagation(); cx.notify(); } })
-          .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().text_size(12).text_color(t.foreground)))))
-      .child(h_flex().flex_none().px(10).py(8).gap(6).items_center().justify_between()
+          .child(div().flex_1().min_w(0).child(Textarea.new(this.input).w_full().text_size(fz(12)).text_color(t.foreground)))))
+      .child(h_flex().flex_none().px(z(10)).py(z(8)).gap(z(6)).items_center().justify_between()
         .child(this.writerButton(t, total))
         .child(offering
-          ? h_flex().id("git-offer-push").h(32).px(12).gap(5).flex_none().items_center().rounded(8).bg(pushable ? t.solid : t.raised).text_color(pushable ? t.solid_foreground : t.dim).text_size(12)
+          ? h_flex().id("git-offer-push").h(z(32)).px(z(12)).gap(z(5)).flex_none().items_center().rounded(z(8)).bg(pushable ? t.solid : t.raised).text_color(pushable ? t.solid_foreground : t.dim).text_size(fz(12))
             .tooltip(`Push to ${to.label}`)
             .when(pushable, (e) => e.cursor_pointer()).on_click((_e, cx) => { if (pushable) this.push(cx); cx.notify(); })
             .child(this.busy === "push" ? "Pushing…" : st.ahead ? `Push ↑${st.ahead}` : "Push")
-          : div().id("git-commit").h(32).px(12).flex().flex_none().items_center().rounded(8).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(12)
+          : div().id("git-commit").h(z(32)).px(z(12)).flex().flex_none().items_center().rounded(z(8)).bg(enabled ? t.solid : t.raised).text_color(enabled ? t.solid_foreground : t.dim).text_size(fz(12))
             .tooltip("Commit (Cmd+Enter in the message)")
             .when(enabled, (e) => e.cursor_pointer()).on_click((_e, cx) => { this.commit(cx); cx.notify(); })
             .child(this.busy === "commit" ? "Committing…" : commitLabel)));
@@ -1575,10 +1600,10 @@ export default class GitPanel extends View {
       click: () => this.show(f.path, f.untracked ? "untracked" : null),
       menu: () => this.menu({ kind: "file", path: f.path, mark: f.mark, staged: false, work: false }),
     }));
-    if (files.length > FILES) rows.push(div().px(8).h(22).text_size(11).text_color(t.dim).child(`and ${files.length - FILES} more`));
+    if (files.length > FILES) rows.push(div().px(z(8)).h(z(22)).text_size(fz(11)).text_color(t.dim).child(`and ${files.length - FILES} more`));
     const add = files.reduce((n, f) => n + (f.add || 0), 0), del = files.reduce((n, f) => n + (f.del || 0), 0);
     return div().size_full().relative()
-      .child(v_flex().id("git-changed").absolute().inset_0().overflow_y_scroll().p(6)
+      .child(v_flex().id("git-changed").absolute().inset_0().overflow_y_scroll().p(z(6))
         .child(top(d))
         .child(this.heading(t, d?.loading || !d ? "Reading…" : d.error ? "Could not be read" : `${files.length} file${files.length === 1 ? "" : "s"}`,
           [div().text_color(t.ansi2).child(add ? `+${add}` : ""), div().text_color(t.ansi1).child(del ? `−${del}` : "")]))
@@ -1588,7 +1613,7 @@ export default class GitPanel extends View {
 
   detail(t) {
     const s = this.sel;
-    if (!s) return div().p(14).text_size(12).text_color(t.dim).child(this.root ? "Select a commit to see what it changed" : "");
+    if (!s) return div().p(z(14)).text_size(fz(12)).text_color(t.dim).child(this.root ? "Select a commit to see what it changed" : "");
     if (s.kind === "work") return this.work(t);
     if (s.kind === "stash") {
       const stash = this.stashes.find((x) => x.sha === s.sha);
@@ -1596,11 +1621,11 @@ export default class GitPanel extends View {
       const same = { refs: [[stash.ref, stash.sha]] };
       // In the Refs view the lower half is there for the stash only, so it can be put away.
       const put = this.view === "refs";
-      return this.changed(t, s.sha, () => v_flex().px(8).pt(4).pb(6).gap(6)
-        .child(h_flex().gap(6).items_start()
+      return this.changed(t, s.sha, () => v_flex().px(z(8)).pt(z(4)).pb(z(6)).gap(z(6))
+        .child(h_flex().gap(z(6)).items_start()
           .child(div().flex_1().min_w(0).text_color(t.foreground).child(stash.subject || stash.ref))
           .when(put, (e) => e.child(this.button(t, "git-stash-close", CHROME("x"), "Close", () => this.unpick()))))
-        .child(h_flex().gap(4).items_center().text_size(11).text_color(t.dim)
+        .child(h_flex().gap(z(4)).items_center().text_size(fz(11)).text_color(t.dim)
           .child(div().flex_1().child(`${stash.ref} · ${git.when(stash.time)}`))
           .child(this.button(t, "git-stash-apply", ICON("down"), "Apply, and keep the stash", (cx) => this.ask({ op: "stash-apply", ref: stash.ref, expect: same }, cx), { label: "Apply" }))
           .child(this.button(t, "git-stash-pop", ICON("down"), "Apply, and drop the stash", (cx) => this.ask({ op: "stash-pop", ref: stash.ref, expect: same }, cx), { label: "Pop" }))));
@@ -1612,19 +1637,19 @@ export default class GitPanel extends View {
     const runInfo = this.hub?.runs?.[c.sha];
     return this.changed(t, c.sha, (d) => {
       const body = (d?.body ?? c.subject).split("\n"), rest = unwrap(body.slice(1).join("\n").trim());
-      return v_flex().px(8).pt(4).pb(6).gap(5)
+      return v_flex().px(z(8)).pt(z(4)).pb(z(6)).gap(z(5))
         .child(div().text_color(t.foreground).font_medium().child(body[0] || c.subject))
-        .when(Boolean(rest), (e) => e.child(div().text_size(12).text_color(t.muted).child(rest.length > 1200 ? `${rest.slice(0, 1200)}…` : rest)))
-        .child(h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
+        .when(Boolean(rest), (e) => e.child(div().text_size(fz(12)).text_color(t.muted).child(rest.length > 1200 ? `${rest.slice(0, 1200)}…` : rest)))
+        .child(h_flex().gap(z(6)).items_center().text_size(fz(11)).text_color(t.dim)
           .child(div().flex_1().min_w(0).truncate().child(`${c.author} · ${git.when(c.time)}`))
-          .when(Boolean(runInfo), (e) => e.child(h_flex().id("git-run").flex_none().gap(4).items_center().cursor_pointer().hover((x) => x.text_color(t.foreground)).tooltip(`${runInfo?.name} · ${runInfo?.state === "fail" ? `Show ${this.words.step.toLowerCase()}` : `Open ${this.words.run.toLowerCase()}`}`)
+          .when(Boolean(runInfo), (e) => e.child(h_flex().id("git-run").flex_none().gap(z(4)).items_center().cursor_pointer().hover((x) => x.text_color(t.foreground)).tooltip(`${runInfo?.name} · ${runInfo?.state === "fail" ? `Show ${this.words.step.toLowerCase()}` : `Open ${this.words.run.toLowerCase()}`}`)
             .on_click((_e, cx) => this.ask(runInfo.state === "fail" ? { op: "failure", run: runInfo } : { op: "url", url: runInfo.url }, cx))
-            .child(div().w(6).h(6).rounded(3).bg(checkColor(t, runInfo?.state)))
+            .child(div().w(z(6)).h(z(6)).rounded(z(3)).bg(checkColor(t, runInfo?.state)))
             .child(div().child(runInfo?.state === "fail" ? "failed" : ["running", "waiting"].includes(runInfo?.state) ? runInfo.state : "passed"))))
-          .child(h_flex().id("git-sha").flex_none().gap(3).items_center().cursor_pointer().hover((x) => x.text_color(t.foreground)).tooltip("Copy the commit ID")
+          .child(h_flex().id("git-sha").flex_none().gap(z(3)).items_center().cursor_pointer().hover((x) => x.text_color(t.foreground)).tooltip("Copy the commit ID")
             .on_click((_e, cx) => this.ask({ op: "copy", text: c.sha }, cx))
             .child(div().font_family(settings().font_family ?? "JetBrains Mono").child(short(c.sha)))
-            .child(svg(ICON("copy")).size(10))));
+            .child(svg(ICON("copy")).size(z(10)))));
     });
   }
 
@@ -1632,18 +1657,18 @@ export default class GitPanel extends View {
   // one scrolls the graph to its row. `d`: what was read of them.
   compared(t, pair, d) {
     const mono = settings().font_family ?? "JetBrains Mono";
-    const end = (label, c) => h_flex().id(`git-end-${label}`).h(20).mx(-4).px(4).gap(6).items_center().rounded(5).text_size(11.5).cursor_pointer()
+    const end = (label, c) => h_flex().id(`git-end-${label}`).h(z(20)).mx(z(-4)).px(z(4)).gap(z(6)).items_center().rounded(z(5)).text_size(fz(11.5)).cursor_pointer()
       .hover((s) => s.bg(t.hover)).tooltip("Show in the graph")
       .on_click((_e, cx) => { this.reveal(c.sha); cx.notify(); })
-      .child(div().flex_none().w(28).text_size(10).text_color(t.accent).child(label))
-      .child(div().flex_none().text_size(11).text_color(t.dim).font_family(mono).child(short(c.sha)))
+      .child(div().flex_none().w(z(28)).text_size(fz(10)).text_color(t.accent).child(label))
+      .child(div().flex_none().text_size(fz(11)).text_color(t.dim).font_family(mono).child(short(c.sha)))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(c.subject))
-      .child(div().flex_none().text_size(10.5).text_color(t.dim).child(git.ago(c.time)));
-    return v_flex().px(8).pt(4).pb(6).gap(5)
+      .child(div().flex_none().text_size(fz(10.5)).text_color(t.dim).child(git.ago(c.time)));
+    return v_flex().px(z(8)).pt(z(4)).pb(z(6)).gap(z(5))
       .child(div().text_color(t.foreground).font_medium().child("Changes between two commits"))
-      .child(v_flex().gap(1).child(end("from", pair.from)).child(end("to", pair.to)))
+      .child(v_flex().gap(z(1)).child(end("from", pair.from)).child(end("to", pair.to)))
       // Not one after the other: the diff is of one commit's files with the other's.
-      .when(Boolean(d?.apart), (e) => e.child(div().text_size(11).text_color(t.muted)
+      .when(Boolean(d?.apart), (e) => e.child(div().text_size(fz(11)).text_color(t.muted)
         .child("Separate lines of history: what only the first commit has shows as removed.")));
   }
 
@@ -1657,7 +1682,7 @@ export default class GitPanel extends View {
   // The line between the graph and the lower half: dragged, it moves; a double-click puts it
   // back where it was at first. It reaches 3 px above the line, over the graph's last row.
   splitter(t, lower) {
-    return div().id("git-split").absolute().left(0).right(0).top(-4).h(7).cursor_row_resize()
+    return div().id("git-split").absolute().left(0).right(0).top(z(-4)).h(z(7)).cursor_row_resize()
       .on_mouse_down("left", (e, cx) => {
         cx.stop_propagation();
         if (e.click_count > 1) { this.split = null; this.remember("split", ""); this.dragging = null; cx.notify(); return; }
@@ -1710,8 +1735,8 @@ export default class GitPanel extends View {
     // line. A window (`props().overlay`, a pinned folder) is never in the sheet; `props().bare`
     // says so outright.
     const p = props(), bare = this.bare = p?.bare === true || (!p?.overlay && !this.pin && inSheet());
-    const el = v_flex().id("git-panel").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(12.5)
-      .when(!bare, (e) => e.rounded(10).bg(t.background).border_1().border_color(t.border))
+    const el = v_flex().id("git-panel").size_full().min_h(0).overflow_hidden().text_color(t.foreground).text_size(fz(12.5))
+      .when(!bare, (e) => e.rounded(z(10)).bg(t.background).border_1().border_color(t.border))
       .track_focus(this.handle)
       .on_size_change((size, cx) => { this.size = size; cx.notify(); })
       .on_key_down((e, cx) => {
@@ -1726,7 +1751,7 @@ export default class GitPanel extends View {
         .on_window_mouse_move((m, cx) => this.drag(m, zoom, tall, cx))
         .on_window_mouse_up("left", (_m, cx) => this.drop(cx)))
       .child(this.head(t));
-    if (!this.root) el.child(div().p(14).text_color(t.dim).child(this.error ?? (this.loading ? "Reading the repository…" : "No folder")));
+    if (!this.root) el.child(div().p(z(14)).text_color(t.dim).child(this.error ?? (this.loading ? "Reading the repository…" : "No folder")));
     else el
       .child(this.view === "refs" ? this.refs(t) : this.graph(t))
       // Under the Refs list only for a stash, whose files the list can't show: a branch's

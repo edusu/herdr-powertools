@@ -62,6 +62,21 @@ For Copilot, install the [GitHub Copilot CLI](https://docs.github.com/en/copilot
 
 Who can write, and with which model, is the list at the top of `packages/git-panel/mods/git-panel/write.js`: a model's name is the program's own (`copilot --model`, `claude --model`, `codex exec --model`). Copilot Auto lets the CLI choose an available model; specific models depend on your CLI version and account.
 
+## Settings
+
+The panel's settings are in its `mod.json`, under `settings`, and described in `mod.schema.json` beside it, so Better Config shows them. Herdr reloads the panel when the file is saved.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `font_size` | `12.5` | The panel's text size in px (9 to 20). Smaller and larger texts keep their proportion to it, and graph rows grow with it. |
+| `scale` | `1` | Multiplies the panel's sizes (0.75 to 2): text, icons, rows, graph lanes, buttons and spacing. Menus and dialogs keep their size. |
+| `writer` | `"auto"` | The message writer used until you choose one in the picker, such as `"claude:sonnet"`. `"auto"`: the first installed, in the order above. |
+| `forge` | `true` | Read pull requests, runs and pipelines with `gh` or `glab`. `false`: the panel never asks GitHub or GitLab. |
+| `forge_every` | `"60s"` | How often they are read again while nothing runs (at least `10s`). |
+| `remote_every` | `"8s"` | How often a repository on another machine is read again (at least `2s`). |
+
+A value of the wrong type uses its default, and a number out of its range is brought into it.
+
 ---
 
 [Back to the README](../README.md)
