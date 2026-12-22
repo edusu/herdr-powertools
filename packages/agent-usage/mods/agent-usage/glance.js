@@ -13,6 +13,10 @@
 // The limits step also reads independent local quota files. Only explicit opt-ins add
 // online Codex, Agy or Copilot quota commands to the five-minute poll.
 //
+// Readings carry their account digest (`acct`) for subscriptions.js to merge same-account
+// sources. Claude's comes with the limits step. For Codex that step gives only the login and since
+// when a session reading is its (`codexLogin`). The dialog's reading has the collection's own.
+//
 // Each subscription has a row for its most urgent window. The shared footer previews the
 // hovered row. The rail keeps every icon and percentage, with the full reading on hover.
 
@@ -68,7 +72,7 @@ function snapshotCodex(s) {
   return {
     at: lx?.at ?? null,
     week: w?.end || w?.stale ? { pct: w.pct ?? null, resets: w.end ?? w.stale, windowMs: WEEK_MS, samples: w.samples ?? [], at: w.at } : null,
-    shorts, short: shorts[0] ?? null,
+    shorts, short: shorts[0] ?? null, ...(s?.acct?.codex && { acct: s.acct.codex }),
   };
 }
 
@@ -86,6 +90,17 @@ function snapshotWeek(w) {
   return w?.at != null ? { at: w.at, shortAt: w.shortAt, weekMachine: w.weekMachine, shortMachine: w.shortMachine, pct: w.pct ?? null, resets: w.end ?? w.stale ?? null, samples: w.samples ?? [], fiveHour: w.fiveHour ?? null } : null;
 }
 
+function snapshotAgy(groups) {
+  if (!groups) return null;
+  const entries = [];
+  for (const [key, w] of Object.entries(groups)) {
+    if (!w?.label || w.at == null) continue;
+    const { pct, resets, samples, ...other } = snapshotWeek(w);
+    entries.push([key, { ...other, label: w.label, week: resets ? { pct, resets, samples } : null }]);
+  }
+  return entries.length ? Object.fromEntries(entries) : null;
+}
+
 function compactQuotas(files) {
   // Shared state is read on every draw. Keep the recent burst samples but leave full
   // weekly trails and previous windows in the dialog.
@@ -97,8 +112,10 @@ function compactQuotas(files) {
 
 function snapshotLimits(s) {
   const quotas = compactQuotas(s.quotas);
-  return { at: s.at, agents: s.agents, scanAt: s.scanAt, cacheAt: s.cacheAt, claude: snapshotWeek(s.weeks.claude), codex: snapshotCodex(s),
-    copilot: snapshotCopilot(s), agy: snapshotWeek(s.weeks.agy), quotas, quotasAt: s.quotasAt, online: s.online ?? [] };
+  const claude = snapshotWeek(s.weeks.claude);
+  if (claude && s.acct?.claude) claude.acct = s.acct.claude;
+  return { at: s.at, agents: s.agents, scanAt: s.scanAt, cacheAt: s.cacheAt, claude, codex: snapshotCodex(s),
+    copilot: snapshotCopilot(s), agy: snapshotAgy(s.weeks.agy), quotas, quotasAt: s.quotasAt, online: s.online ?? [] };
 }
 
 export function publishLimits(s) {
@@ -179,6 +196,12 @@ export default class Glance {
       next.cacheAt = cacheAt;
       next.copilot = doc.limits.copilot;
     }
+    // Claude's account as this poll read it, for Settings to group by without a dashboard.
+    const claude = doc?.limits?.claude;
+    if (claude !== undefined && this.enabled.includes("claude") && at >= (next.acctAt ?? 0)) {
+      next.acctAt = at;
+      next.claudeAcct = claude?.acct ?? null;
+    }
     if (onlineCopilot && now >= (next.onlineAt ?? 0)) {
       this.copilotOnlineAt = next.onlineAt = now;
       const cli = doc?.limits?.copilotOnline;
@@ -196,14 +219,15 @@ export default class Glance {
 
   acceptAgy(reading, now) {
     if (!reading) return;
-    const windows = r => r && { ...r, week: r.resets ? { pct: r.pct, resets: r.resets, samples: r.samples } : null };
-    const incoming = windows(reading);
-    const merged = mergeAgy(windows(this.agy), incoming, now);
-    if (!merged) return;
-    const { week, at, fiveHour, shortAt, weekMachine, shortMachine } = merged;
-    this.agy = { ...week, at, fiveHour, shortAt, weekMachine, shortMachine };
+    this.agy = mergeAgy(this.agy, reading, now);
     // Only an observation that won its window can postpone a local poll.
-    return Math.max(week && week === incoming.week ? at : 0, fiveHour && fiveHour === incoming.fiveHour ? shortAt : 0);
+    let observed = 0;
+    for (const [key, incoming] of Object.entries(reading)) {
+      const r = this.agy[key];
+      if (r?.week && r.week === incoming.week) observed = Math.max(observed, r.at);
+      if (r?.fiveHour && r.fiveHour === incoming.fiveHour) observed = Math.max(observed, r.shortAt);
+    }
+    return observed;
   }
 
   syncDashboard(now) {
@@ -244,11 +268,14 @@ export default class Glance {
       // Local quota files work even when all agents are disabled. They share the Node poll.
       const onlineCodex = active && on("codex") && this.prefs.codexOnline && (manual || now - this.codexOnlineAt >= SLOW_POLL);
       if (onlineCodex) this.codexOnlineAt = now;
-      const step = this.readLimits(on, onlineCopilot, onlineCodex);
+      // Codex's session file is read before the limits step reads the login (codexLogin): every
+      // reading in it is then older than that login, and one from before a switch to it is left out.
+      const tail = on("codex") && checkCodex ? this.readCodexFile() : null;
+      const step = tail ? tail.then(() => this.readLimits(on, onlineCopilot, onlineCodex)) : this.readLimits(on, onlineCopilot, onlineCodex);
       const [doc, local, codex, agy] = await Promise.all([
         step,
         on("claude") ? step.then((d) => usageOn() && id === this.pollId ? this.readClaude(d?.limits) : null) : null,
-        !on("codex") ? null : checkCodex ? this.readCodex(id) : this.codex,
+        !on("codex") ? null : checkCodex ? Promise.all([tail, step]).then(([file, d]) => this.readCodex(id, file, d?.codexLogin)) : this.codex,
         checkAgy ? this.readAgy() : this.agy,
       ]);
       if (!usageOn()) return this.stop();
@@ -267,11 +294,12 @@ export default class Glance {
       }
       const collected = shared(DASHBOARD_LIMITS)?.claude;
       // The limits step's reading is the newest of the collector's rule: it stands. Read from the
-      // file alone, the local stat only has whole seconds: keep the collected peak for the same week.
+      // file alone, the local stat only has whole seconds: keep the collected peak for the same week
+      // of the same account.
       if (on("claude")) {
         if (local?.checked) this.reading = local;
         else if (local && (local.at == null || local.at + 999 >= (collected?.at ?? 0))) {
-          if (local.resets && local.resets === collected?.resets) local.pct = Math.max(local.pct, collected.pct);
+          if (local.resets && local.resets === collected?.resets && local.acct === collected.acct) local.pct = Math.max(local.pct, collected.pct);
           this.reading = local;
         } else this.reading = collected ?? null;
       }
@@ -303,7 +331,7 @@ export default class Glance {
 
   updateShown(now) {
     const shown = this.rows(now, this.prefs);
-    this.allHidden = !shown.length && Object.keys(this.prefs.hidden).length > 0 && this.rows(now, { ...this.prefs, hidden: {} }).length > 0;
+    this.allHidden = !shown.length && Object.keys(this.prefs.hidden).length > 0 && this.rows(now, { ...this.prefs, showHidden: true }).length > 0;
     const sig = JSON.stringify([shown, this.allHidden]);
     if (sig === this.sig) return false;
     this.sig = sig;
@@ -315,7 +343,7 @@ export default class Glance {
   async readLimits(on, onlineCopilot, onlineCodex) {
     let finish, finishCodex, doc;
     try {
-      const flags = ["claude", "copilot"].filter((a) => !on(a)).map((a) => `--no-${a}`);
+      const flags = ["claude", "codex", "copilot"].filter((a) => !on(a)).map((a) => `--no-${a}`);
       if (onlineCopilot && on("copilot") && quotaPrefs(shared).copilotOnline) {
         flags.push("--copilot-quota-network");
         finish = beginCheck(shared, setShared, "copilot");
@@ -343,7 +371,8 @@ export default class Glance {
       if (c === null) return null;
       if (c && typeof c === "object") {
         const w = c.week;
-        return w || c.fiveHour ? { pct: w?.pct ?? null, resets: w?.resets ?? null, samples: w?.samples ?? [], fiveHour: c.fiveHour ?? null, at: c.at ?? null, checked: true } : null;
+        return w || c.fiveHour ? { pct: w?.pct ?? null, resets: w?.resets ?? null, samples: w?.samples ?? [], fiveHour: c.fiveHour ?? null, at: c.at ?? null,
+          ...(typeof c.acct === "string" && { acct: c.acct }), checked: true } : null;
       }
     } catch {}
     let reading, at = null;
@@ -358,26 +387,51 @@ export default class Glance {
     return { ...reading, at };
   }
 
-  // Codex's reading: the newest session file's or the snapshot's, per window kind (codexPick).
-  async readCodex(id) {
-    let file = null, snap = shared(DASHBOARD_LIMITS)?.codex ?? null;
+  // The newest session file's reading (codexLast), or null.
+  async readCodexFile() {
     try {
       const r = await sh(["-c", CODEX_READ, "sh", CODEX_SESSIONS()], { timeout: 5000 });
-      if (r.code === 0 && r.stdout.trim()) file = codexLast(r.stdout);
+      if (r.code === 0 && r.stdout.trim()) return codexLast(r.stdout);
     } catch {}
+    return null;
+  }
+
+  // Codex's reading: the session file's (`file`, read before `login`) or the snapshot's, per window
+  // kind (codexPick). `login`: the limits step's `codexLogin` ({ acct, since }), the collector's rule
+  // for whose a session reading is: one from before `since` is the account's before and is left
+  // out, a later one is the login's. Without it (no limits step) the file's reading names no
+  // account. The snapshot's has the collection's own. Readings of two known accounts never combine:
+  // the newer stands, and what was kept between polls of the other goes.
+  async readCodex(id, file, login) {
+    let snap = shared(DASHBOARD_LIMITS)?.codex ?? null;
     if (!usageOn()) return null;
     if (!snap) {
       try { snap = snapshotCodex(JSON.parse(await readTextFile(SNAPSHOT()) ?? "null")); } catch {}
     }
     if (!usageOn() || id !== this.pollId) return null;
-    if (!file?.week && !file?.short && (!snap?.at || this.codex?.week?.at > snap.at)) return this.codex;
+    if (file && login?.since != null && !(file.at >= login.since)) file = null;
+    const fileAcct = file && typeof login?.acct === "string" ? login.acct : null;
+    const differ = (x, y) => Boolean(x && y && x !== y);
+    if (file && snap && differ(fileAcct, snap.acct)) {
+      if ((file.at ?? 0) >= (snap.at ?? 0)) snap = null;
+      else file = null;
+    }
+    const acct = (file?.week || file?.short ? fileAcct : null) ?? snap?.acct ?? null;
+    if (acct && this.codexKeepAcct !== acct) {
+      this.codexKeep = {};
+      this.codexKeepAcct = acct;
+    }
+    const prev = this.codex && !differ(this.codex.acct, acct) ? this.codex : null;
+    if (!file?.week && !file?.short && (!snap?.at || prev?.week?.at > snap.at)) return prev;
+    const from = {};
     const pick = (k, a, b) => {
       const x = codexPick(a && { at: file.at, r: a }, b && { at: snap.at, r: b }, this.codexKeep[k]);
       this.codexKeep[k] = x.keep;
+      from[k] = x.r && x.r === a ? fileAcct : snap?.acct ?? null;
       if (x.r?.pct == null) return x.r;
       const at = x.r === a ? file.at : snap?.at;
       if (k !== "week") return { ...x.r, at };
-      return sampledCodexWeek(x.r, at, [snap?.week, this.codex?.week], x.keep?.cut);
+      return sampledCodexWeek(x.r, at, [snap?.week, prev?.week], x.keep?.cut);
     };
     const byDuration = r => {
       const shorts = r?.shorts ?? (r?.short ? [r.short] : []);
@@ -388,7 +442,10 @@ export default class Glance {
     };
     const a = byDuration(file), b = byDuration(snap);
     const shorts = [...new Set([...a.keys(), ...b.keys()])].map(ms => pick(ms, a.get(ms), b.get(ms))).filter(Boolean);
-    return { week: pick("week", file?.week, snap?.week), shorts, short: shorts[0] ?? null };
+    const week = pick("week", file?.week, snap?.week);
+    // The reading's account is that of the source its week came from, else its first short window's.
+    const named = week ? from.week : shorts.length ? from[shorts[0].windowMs] : null;
+    return { week, shorts, short: shorts[0] ?? null, ...(named && { acct: named }) };
   }
 
   // A transient failure leaves the last known reading with its original timestamp.
@@ -399,14 +456,12 @@ export default class Glance {
     try {
       const r = await runLocal(["--agy-limits", "--agy-quota-network"], ONLINE_TIMEOUT);
       const a = r.code === 0 ? JSON.parse(r.stdout)?.limits?.agy : null;
-      if (a?.week?.pct != null || a?.fiveHour?.pct != null) {
-        reading = { pct: a.week?.pct ?? null, resets: a.week?.resets ?? null, samples: a.week?.samples ?? [], fiveHour: a.fiveHour ?? null, at: a.at };
-      }
+      if (a) reading = a;
     } catch {} finally { if (usageOn()) finish(reading); }
     if (!usageOn()) return null;
     if (reading) return reading;
     if (this.agy) return this.agy;
-    try { return snapshotWeek(JSON.parse(await readTextFile(SNAPSHOT()))?.weeks?.agy); } catch { return null; }
+    try { return snapshotAgy(JSON.parse(await readTextFile(SNAPSHOT()))?.weeks?.agy); } catch { return null; }
   }
 
   // Retain user heights. Besides the original 62/84 px presets, only resize from a height
@@ -520,7 +575,7 @@ export default class Glance {
 
     const mono = MONO();
     const preview = (row, x) => row.id(`usage-row-${x.agent}`)
-      .when(width < 250 || Boolean(x.source) || x.agent.startsWith("q:"), (d) => d.tooltip(this.tip(x)))
+      .when(width < 250 || Boolean(x.source) || x.agent.startsWith("q:") || x.agent.startsWith("agy:"), (d) => d.tooltip(this.tip(x)))
       .on_hover((over, cx) => {
         if (!over && this.hoverAgent !== x.agent) return;
         this.hoverAgent = over ? x.agent : null;

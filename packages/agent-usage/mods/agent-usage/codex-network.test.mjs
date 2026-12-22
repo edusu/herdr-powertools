@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const collector = fileURLToPath(new URL('./collect.mjs', import.meta.url));
@@ -67,7 +68,10 @@ test('Codex is opt-in and reads both account windows over stdio in the poll and 
   }
   const poll = read([flag, '--limits']);
   assert.deepEqual(poll.calls, ['initialize', 'initialized', 'account/read', 'account/rateLimits/read']);
-  assert.match(poll.codexOnline.key, /^[a-f0-9]{64}$/);
+  // `key` is what saved links name; `acct` the account as every producer names it.
+  const sha = (s) => createHash('sha256').update(s).digest('hex');
+  assert.equal(poll.codexOnline.key, sha('codex-cli:private-account'));
+  assert.equal(poll.codexOnline.acct, sha('agent-usage-account:codex:private-account'));
   assert.deepEqual(poll.codexOnline.week, { pct: 21, resets: week.resetsAt * 1000 });
   assert.deepEqual(poll.codexOnline.fiveHour, { pct: 29, resets: five.resetsAt * 1000 });
   assert.equal(poll.codexOnline.at, now);
@@ -105,6 +109,7 @@ test('Codex skips other logins, model limits and malformed data, keeping genuine
   const partial = read(flags, { rateLimits: { primary: { ...five, usedPercent: 0 },
     secondary: { ...week, resetsAt: now / 1000 } } }).codexOnline;
   assert.equal(partial.key, null);
+  assert.equal('acct' in partial, false);
   assert.equal(partial.fiveHour.pct, 0);
   assert.equal(partial.week, undefined);
 });

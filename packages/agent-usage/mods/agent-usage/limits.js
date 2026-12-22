@@ -74,7 +74,9 @@ export function fromCache(text) {
     for (const s of samples) pct = Math.max(pct, s[1]);
   }
   const fiveHour = typeof c.fiveHour === "number" ? { pct: c.fiveHour, resets: ms(c.fiveHourResets) } : null;
-  return { pct, resets, samples, fiveHour };
+  // The account digest the statusline helper records, as claudeLimits() passes it on.
+  const acct = typeof c.acct === "string" && /^[0-9a-f]{64}$/.test(c.acct) ? c.acct : undefined;
+  return { pct, resets, samples, fiveHour, ...(acct && { acct }) };
 }
 
 // The widget's Codex, by collect.mjs's rules: readings of a window whose resets are this close

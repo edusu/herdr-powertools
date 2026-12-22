@@ -205,17 +205,33 @@ test('the widget uses the earliest run-out across agents and within one agent', 
   assert.equal(L.widgetForecast(rows, 'claude'), rows[0]);
 });
 
+test('Agy rows use group order, hide idle groups and keep one all-zero fallback', () => {
+  const group = (label, pct, short = 0) => ({ label, at: now, week: { pct, resets }, fiveHour: { pct: short, resets: now + H } });
+  const groups = { z: group('Agy Z', 0), '3p': group('Agy Claude/GPT', 50), gemini: group('Agy Gemini', 0, 19), a: group('Agy A', 0) };
+  const rows = hidden => L.widgetRows(null, null, now, null, groups, [], { online: true, hidden }).map(r => r.agent);
+  assert.deepEqual(rows(), ['agy:gemini', 'agy:3p']);
+  assert.deepEqual(rows({ agy: true }), []);
+  groups.gemini.fiveHour.pct = 0;
+  assert.deepEqual(rows(), ['agy:3p']);
+  groups['3p'].week.pct = 0;
+  assert.deepEqual(rows(), ['agy:gemini']);
+  delete groups.gemini;
+  delete groups['3p'];
+  assert.deepEqual(rows(), ['agy:a']);
+});
+
 test('Agy is opt-in and shares forecasting with local quota sources', () => {
   const week = { at: now, pct: 10, resets };
-  const agy = { ...week, fiveHour: { pct: 100, resets: now + 2 * H } };
+  const idle = { gemini: { label: 'Agy Gemini', at: now, week } };
+  const agy = { gemini: { ...idle.gemini, fiveHour: { pct: 100, resets: now + 2 * H } } };
   const rows = online => L.widgetRows(null, null, now, null, agy, [], { online });
   assert.deepEqual(rows(false), []);
-  assert.deepEqual(rows(true).map(r => [r.label, r.words]), [['Agy 5h', 'dry until today 13:00']]);
-  const calm = L.widgetRows(week, { week }, now, { ...week, start: resets - 30 * DAY }, week, [], { online: true });
+  assert.deepEqual(rows(true).map(r => [r.label, r.words]), [['Agy Gemini 5h', 'dry until today 13:00']]);
+  const calm = L.widgetRows(week, { week }, now, { ...week, start: resets - 30 * DAY }, idle, [], { online: true });
   assert.equal(calm.length, 4);
   assert.equal(L.widgetForecast(calm, null).words, 'all will last');
   const q = { provider: 'new', source: 'client', week, at: now - 7 * H };
-  const five = L.widgetRows(week, { week }, now, { ...week, start: resets - 30 * DAY }, week, [{ ...q, at: now }], { online: true });
+  const five = L.widgetRows(week, { week }, now, { ...week, start: resets - 30 * DAY }, idle, [{ ...q, at: now }], { online: true });
   assert.equal(five.length, 5);
   for (const row of five) assert.equal(L.widgetForecast(five, row.agent), row);
   assert.equal(L.widgetForecast(five, null).words, 'all will last');

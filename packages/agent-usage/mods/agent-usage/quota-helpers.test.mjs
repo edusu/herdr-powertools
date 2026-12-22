@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,9 +19,9 @@ function fixture(t) {
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   const cache = path.join(home, '.claude', 'statusline', '.usage-cache.json');
   const dir = path.join(home, '.local', 'state', 'herdr-usage', 'quotas');
-  function run(args, input = '', { account = '', status = 0 } = {}) {
+  function run(args, input = '', { account = '', status = 0, env = {} } = {}) {
     const r = spawnSync(process.execPath, args, { cwd: home, encoding: 'utf8', input,
-      env: { ...process.env, HOME: home, USERPROFILE: home, PI_HERDR_ACCOUNT: account } });
+      env: { ...process.env, HOME: home, USERPROFILE: home, PI_HERDR_ACCOUNT: account, CLAUDE_CONFIG_DIR: '', ...env } });
     assert.equal(r.status, status, r.error?.message || r.stderr);
     assert.equal(r.stderr, '');
     return r.stdout;
@@ -54,8 +55,9 @@ test('Claude helper writes just the fields the existing limits poll reads, inclu
   const { home, cache, run } = fixture(t);
   assert.equal(run([statusline], input), 'week 21%\n');
   const saved = fs.readFileSync(cache, 'utf8');
-  const { week: w, fiveHourWindow: h, ...fields } = JSON.parse(saved);
+  const { week: w, fiveHourWindow: h, acctFrom, ...fields } = JSON.parse(saved);
   assert.deepEqual(fields, { fiveHour: 0, fiveHourResets: five * 1000, sevenDay: 21, sevenDayResets: week * 1000 });
+  assert.equal(acctFrom, null); // no account file
   assert.deepEqual([w.resets, w.peak, h.resets, h.peak], [week * 1000, 21, five * 1000, 0]);
   assert.ok(!saved.includes('not-for-the-cache'), 'the session id is kept only as a hash');
   for (const bad of ['{', '{}', '{"rate_limits":{"seven_day":{"used_percentage":null,"resets_at":42}}}']) {
@@ -67,6 +69,177 @@ test('Claude helper writes just the fields the existing limits poll reads, inclu
   assert.equal(doc.limits.claude.week.pct, 21);
   assert.equal(doc.limits.claude.week.resets, week * 1000);
   assert.deepEqual(fs.readdirSync(path.dirname(cache)), ['.usage-cache.json']);
+});
+
+test('Claude helper names the account by its digest, reading .claude.json again only when it changed', t => {
+  const { home, cache, run } = fixture(t);
+  const digest = (id) => createHash('sha256').update('agent-usage-account:claude:' + id).digest('hex');
+  const config = path.join(home, '.claude.json');
+  const put = (id, at, file = config) => {
+    fs.writeFileSync(file, JSON.stringify({ oauthAccount: { accountUuid: id, emailAddress: 'someone@example.invalid' }, projects: {} }));
+    fs.utimesSync(file, at, at);
+  };
+  const read = () => JSON.parse(fs.readFileSync(cache, 'utf8'));
+  const collect = (...flags) => JSON.parse(run([path.join(here, 'collect.mjs'), '--home', home, '--no-devcontainers', '--no-rg', ...flags])).limits.claude;
+  // No account file: no acct, and the statusline says what it said before.
+  assert.equal(run([statusline], said('a', 20, 5)), 'week 20%\n');
+  assert.equal(read().acct, undefined);
+  assert.equal(read().acctFrom, null);
+  assert.equal(collect('--limits', '--no-state').acct, undefined);
+  put('made-up-uuid-1', 1_800_000_000);
+  assert.equal(run([statusline], said('a', 21, 5)), 'week 21%\n');
+  const first = read();
+  assert.equal(first.acct, digest('made-up-uuid-1'));
+  assert.deepEqual(first.acctFrom, [1_800_000_000_000, fs.statSync(config).size, fs.statSync(config).ino]);
+  assert.doesNotMatch(fs.readFileSync(cache, 'utf8'), /made-up|example\.invalid/);
+  // Another account of the same size and time: the file isn't read again.
+  put('made-up-uuid-2', 1_800_000_000);
+  run([statusline], said('a', 22, 5));
+  assert.equal(read().acct, digest('made-up-uuid-1'));
+  assert.equal(read().sevenDay, 22);
+  // Its time moved: read again, but the reading is the last reply's, still the first account's.
+  put('made-up-uuid-2', 1_800_000_100);
+  run([statusline], said('a', 22, 5));
+  assert.equal(read().acct, digest('made-up-uuid-1'));
+  // The next reply is the second account's.
+  run([statusline], said('a', 23, 5));
+  assert.equal(read().acct, digest('made-up-uuid-2'));
+  assert.equal(read().sevenDay, 23);
+  // A redraw with nothing new rewrites nothing, even after the account file was touched.
+  const before = fs.readFileSync(cache, 'utf8');
+  fs.utimesSync(config, 1_800_000_200, 1_800_000_200);
+  run([statusline], said('a', 23, 5));
+  assert.equal(fs.readFileSync(cache, 'utf8'), before);
+  // The collector forwards it, through the history step too.
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  assert.equal(collect('--limits', '--no-state').acct, digest('made-up-uuid-2'));
+  assert.equal(collect('--limits', '--state', state).acct, digest('made-up-uuid-2'));
+  const full = collect('--state', state);
+  assert.equal(full.acct, digest('made-up-uuid-2'));
+  assert.equal(full.week.pct, 23);
+  // CLAUDE_CONFIG_DIR moves the account file.
+  const other = path.join(home, 'config');
+  fs.mkdirSync(other);
+  put('made-up-uuid-3', 1_800_000_000, path.join(other, '.claude.json'));
+  run([statusline], said('a', 24, 5), { env: { CLAUDE_CONFIG_DIR: other } });
+  assert.equal(read().acct, digest('made-up-uuid-3'));
+  // Signed out (the file is gone): the readings stay named for their account, and a later reply
+  // (none comes while signed out) would be no account's.
+  fs.rmSync(config);
+  run([statusline], said('a', 24, 5));
+  assert.equal(read().acct, digest('made-up-uuid-3'));
+  run([statusline], said('a', 25, 5));
+  assert.equal(read().acct, undefined);
+  assert.equal(read().sevenDay, 25);
+  // A digest the helper didn't write is never forwarded.
+  fs.writeFileSync(cache, JSON.stringify({ ...read(), acct: 'NOT-A-DIGEST' }));
+  assert.equal(collect('--limits', '--no-state').acct, undefined);
+});
+
+test('Claude helper: a new login is never given the account before\'s readings, nor two profiles each other\'s', t => {
+  const { home, cache, run } = fixture(t);
+  const digest = (id) => createHash('sha256').update('agent-usage-account:claude:' + id).digest('hex');
+  const profile = (name, id) => {
+    const dir = path.join(home, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: id } }));
+    return { env: { CLAUDE_CONFIG_DIR: dir } };
+  };
+  const read = () => JSON.parse(fs.readFileSync(cache, 'utf8'));
+  const now = () => [read().acct, read().sevenDay, read().fiveHour];
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const poll = () => JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--state', state, '--home', home])).limits.claude;
+  // Two sessions of account A.
+  const p = profile('p', 'made-up-a');
+  run([statusline], said('a', 60, 40, 1000), p);
+  run([statusline], said('b', 62, 41, 2000), p);
+  assert.deepEqual(now(), [digest('made-up-a'), 62, 41]);
+  assert.deepEqual(poll().week.trail.map(x => x[1]), [62]);
+  // Session a signs in to B (the same profile's file): its redraws still bring A's last reply.
+  profile('p', 'made-up-b');
+  run([statusline], said('a', 60, 40, 1000), p);
+  assert.deepEqual(now(), [digest('made-up-a'), 62, 41]);
+  // A session the cache hasn't seen counts at its next reply, not before.
+  run([statusline], said('c', 30, 3, 500), p);
+  assert.deepEqual(now(), [digest('made-up-a'), 62, 41]);
+  // a's first reply as B: the windows start over from it, a lower reading than A's and the same
+  // reset time, so no peak, sample or trail of A's goes with it.
+  run([statusline], said('a', 10, 2, 1500), p);
+  assert.deepEqual(now(), [digest('made-up-b'), 10, 2]);
+  assert.deepEqual(read().week.samples.map(x => x[1]), [10]);
+  const r = poll();
+  assert.deepEqual([r.acct, r.week.pct, r.week.trail.map(x => x[1]), r.week.restarts, r.weeks], [digest('made-up-b'), 10, [10], [], []]);
+  // b, idle with A's reading, redraws: nothing back. c, unseen before, now counts its reply.
+  run([statusline], said('b', 62, 41, 2000), p);
+  assert.deepEqual(now(), [digest('made-up-b'), 10, 2]);
+  run([statusline], said('c', 12, 4, 900), p);
+  assert.deepEqual(now(), [digest('made-up-b'), 12, 4]);
+  // A second profile, still on A, running at once: each reply moves the cache to its account,
+  // and a redraw never does; neither account's reading is ever named for the other.
+  const q = profile('q', 'made-up-a');
+  run([statusline], said('d', 70, 50, 100), q); // unseen: not yet
+  assert.deepEqual(now(), [digest('made-up-b'), 12, 4]);
+  run([statusline], said('d', 71, 51, 200), q);
+  assert.deepEqual(now(), [digest('made-up-a'), 71, 51]);
+  const a = poll();
+  assert.deepEqual([a.acct, a.week.pct, a.week.trail.map(x => x[1])], [digest('made-up-a'), 71, [71]]);
+  run([statusline], said('c', 12, 4, 900), p); // a redraw of B's
+  assert.deepEqual(now(), [digest('made-up-a'), 71, 51]);
+  run([statusline], said('c', 13, 4, 1000), p);
+  assert.deepEqual(now(), [digest('made-up-b'), 13, 4]);
+  const back = poll();
+  assert.deepEqual([back.acct, back.week.pct, back.week.trail.map(x => x[1])], [digest('made-up-b'), 13, [13]]);
+});
+
+test('Claude helper: an unseen session of another account counts at its next reply, in a window the cache has none of', t => {
+  const { home, cache, run } = fixture(t);
+  const digest = (id) => createHash('sha256').update('agent-usage-account:claude:' + id).digest('hex');
+  const login = (id) => fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: id } }));
+  const now = () => { const c = JSON.parse(fs.readFileSync(cache, 'utf8')); return [c.acct, c.sevenDay, c.fiveHour]; };
+  // Account A's cache has only the weekly window; B's session x brings only the 5-hour one.
+  login('made-up-a');
+  run([statusline], said('a', 60, undefined, 1000));
+  login('made-up-b');
+  run([statusline], said('x', undefined, 5, 100));
+  assert.deepEqual(now(), [digest('made-up-a'), 60, undefined]);
+  run([statusline], said('x', undefined, 5, 100)); // a redraw
+  assert.deepEqual(now(), [digest('made-up-a'), 60, undefined]);
+  run([statusline], said('x', undefined, 6, 200));
+  assert.deepEqual(now(), [digest('made-up-b'), undefined, 6]);
+});
+
+test('Claude history: a reading of another account read before a newer one was kept changes nothing', t => {
+  const { home, cache, run } = fixture(t);
+  const digest = (id) => createHash('sha256').update('agent-usage-account:claude:' + id).digest('hex');
+  const login = (id) => fs.writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: id } }));
+  const state = fs.mkdtempSync(path.join(os.tmpdir(), 'quota-helpers-state-'));
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  const poll = () => JSON.parse(run([path.join(here, 'collect.mjs'), '--limits', '--state', state, '--home', home])).limits.claude;
+  const at = (s) => fs.utimesSync(cache, now / 1000 + s, now / 1000 + s);
+  login('made-up-a');
+  run([statusline], said('a', 60, undefined, 1000));
+  const a = fs.readFileSync(cache, 'utf8');
+  login('made-up-b');
+  run([statusline], said('a', 10, undefined, 2000));
+  const b = fs.readFileSync(cache, 'utf8');
+  at(100);
+  assert.deepEqual(poll().week.trail.map(x => x[1]), [10]);
+  // A full collection read A's file before that poll, and saves after it: B's history stays.
+  fs.writeFileSync(cache, a);
+  at(50);
+  assert.equal(poll().acct, digest('made-up-a'));
+  fs.writeFileSync(cache, b);
+  run([statusline], said('a', 12, undefined, 3000));
+  at(200);
+  const r = poll();
+  assert.deepEqual([r.acct, r.week.trail.map(x => x[1])], [digest('made-up-b'), [10, 12]]);
+  // A newer reading of A is a switch: the history starts over.
+  fs.writeFileSync(cache, a);
+  at(300);
+  const back = poll();
+  assert.deepEqual([back.acct, back.week.trail.map(x => x[1])], [digest('made-up-a'), [60]]);
 });
 
 // The statusline's input of one session's last reply: { session, week, fiveHour } as percentages,

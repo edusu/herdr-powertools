@@ -102,7 +102,8 @@ test('Agy: brain transcripts, sqlite metadata, history fallback, subagents and W
             { id: 'gemini-5h', window: '5h', remaining_fraction: 0.6, reset_time: '2026-11-24T15:00:00Z' },
           ] },
           { name: 'Claude and GPT models', buckets: [
-            { id: '3p-weekly', window: 'weekly', remaining_fraction: 1 },
+            { id: '3p-weekly', window: 'weekly', remaining_fraction: 0.5, reset_time: '2026-12-02T10:00:00Z' },
+            { id: '3p-5h', window: '5h', remaining_fraction: 1, reset_time: '2026-11-24T14:00:00Z' },
           ] },
         ],
       },
@@ -150,10 +151,17 @@ test('Agy: brain transcripts, sqlite metadata, history fallback, subagents and W
   const recentMain = doc.recent.find((r) => r.agent === 'agy' && r.model === 'gemini-4-neon-high');
   assert.equal(recentMain.tok60, 10900);
 
-  assert.equal(doc.limits.agy.week.pct, 12.5);
-  assert.equal(doc.limits.agy.week.resets, Date.parse('2026-12-01T10:00:00Z'));
-  assert.equal(doc.limits.agy.fiveHour.pct, 40);
-  assert.equal(doc.limits.agy.fiveHour.resets, Date.parse('2026-11-24T15:00:00Z'));
+  assert.equal(doc.limits.agy.gemini.week.pct, 12.5);
+  assert.equal(doc.limits.agy.gemini.week.resets, Date.parse('2026-12-01T10:00:00Z'));
+  assert.equal(doc.limits.agy.gemini.fiveHour.pct, 40);
+  assert.equal(doc.limits.agy.gemini.fiveHour.resets, Date.parse('2026-11-24T15:00:00Z'));
+
+  assert.equal(doc.limits.agy.gemini.label, 'Agy Gemini');
+  const third = doc.limits.agy['3p'];
+  assert.equal(third.label, 'Agy Claude/GPT');
+  assert.equal(third.week.pct, 50);
+  assert.equal(third.week.resets, Date.parse('2026-12-02T10:00:00Z'));
+  assert.deepEqual(third.fiveHour, { pct: 0, resets: Date.parse('2026-11-24T14:00:00Z') });
 
   // --agy-limits updates limits.json samples without scanning transcripts.
   fs.rmSync(marker);
@@ -162,8 +170,8 @@ test('Agy: brain transcripts, sqlite metadata, history fallback, subagents and W
   assert.equal(fs.existsSync(marker), false);
 
   const limOnly = run(home, ['--agy-limits', '--agy-quota-network', '--now', String(NOW + 60_000)], env);
-  assert.equal(limOnly.limits.agy.week.pct, 12.5);
-  assert.equal(limOnly.limits.agy.week.samples.length, 2);
+  assert.equal(limOnly.limits.agy.gemini.week.pct, 12.5);
+  assert.equal(limOnly.limits.agy.gemini.week.samples.length, 2);
 
   // --no-agy hides agy from the answer without losing anything.
   fs.rmSync(marker);
@@ -316,7 +324,7 @@ test('Agy reconciles a conversation across SQLite outages, attribution changes a
 test('Agy selects the highest live bucket for each window and ignores malformed data', t => {
   const home = homeOf(t);
   const resets = new Date(NOW + H).toISOString();
-  const groups = [{ buckets: [
+  const groups = [{ name: 'Other', buckets: [
     { window: 'weekly', remaining_fraction: 0.9, reset_time: resets },
     { window: 'weekly', remaining_fraction: 0.2, reset_time: resets },
     { window: 'weekly', remaining_fraction: 0, reset_time: new Date(NOW - H).toISOString() },
@@ -328,7 +336,8 @@ test('Agy selects the highest live bucket for each window and ignores malformed 
   const poll = status => run(home, ['--agy-limits', '--agy-quota-network'], {
     HERDR_USAGE_AGY: makeFakeAgy(home, { status, command: { data: { groups } } }),
   }).limits.agy;
-  const q = poll('SUCCESS');
+  const q = poll('SUCCESS').Other;
+  assert.equal(q.label, 'Agy Other');
   assert.equal(q.week.pct, 80);
   assert.equal(q.fiveHour.pct, 0);
   assert.equal(poll('ERROR'), null);

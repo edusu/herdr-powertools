@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { prepare, weekView } from './reduce.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -1265,6 +1266,121 @@ test('limits', () => {
     week: { pct: 9, resets: 1795969395000, trail: [[Date.parse('2026-11-20T09:02:00Z'), 6], [Date.parse('2026-11-21T10:05:00Z'), 9]], restarts: [], samples: [] },
     weeks: [],
   });
+});
+
+test('limits.codex names the host login by its digest, only for a reading made since that login', (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-codex-login-'));
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-codex-home-'));
+  t.after(() => { for (const d of [home, elsewhere]) fs.rmSync(d, { recursive: true, force: true }); });
+  assert.equal('acct' in base.limits.codex, false);
+  const auth = path.join(home, '.codex', 'auth.json');
+  put(auth, JSON.stringify({ tokens: { account_id: 'made-up-codex-account', id_token: 'made-up-token' } }));
+  const login = Math.ceil(fs.statSync(auth).ctimeMs);
+  const digest = createHash('sha256').update('agent-usage-account:codex:made-up-codex-account').digest('hex');
+  const later = ['--now', String(login + 60_000)];
+  const rollout = (file, pct, ...at) => put(file, jl(
+    { timestamp: new Date(at[0]).toISOString(), type: 'session_meta', payload: { id: 'L', session_id: 'L', cwd: '/fixtures/l' } },
+    { timestamp: new Date(at[0]).toISOString(), type: 'turn_context', payload: { cwd: '/fixtures/l', model: 'gpt-x' } },
+    ...at.map((ms, i) => tokenCount(new Date(ms).toISOString(), null, null, RL(pct + i)))));
+  const host = path.join(home, '.codex', 'sessions', '2026', '11', '24', 'rollout-L.jsonl');
+  const codex = (extra = [], env = {}) => run(home, ['--no-state', '--no-devcontainers', ...later, ...extra], 'file', env).limits.codex;
+  // The newest reading was made before the login: it may be the account's before.
+  rollout(host, 5, login - 60_000);
+  assert.equal('acct' in codex(), false);
+  // One made since: the login's, through the history step too, and never the raw id.
+  rollout(host, 5, login - 60_000, login + 1);
+  const d = run(home, ['--no-state', '--no-devcontainers', ...later]);
+  assert.equal(d.limits.codex.acct, digest);
+  const kept = run(home, ['--state', path.join(elsewhere, 'state'), '--no-devcontainers', ...later]);
+  assert.equal(kept.limits.codex.acct, digest);
+  for (const doc of [d, kept]) assert.doesNotMatch(JSON.stringify(doc), /made-up/);
+  // $CODEX_HOME's login is not the one of the transcripts read (<home>/.codex/sessions).
+  put(path.join(elsewhere, 'auth.json'), JSON.stringify({ tokens: { account_id: 'made-up-elsewhere' } }));
+  const own = spawnSync(process.execPath, [SCRIPT, '--no-state', '--no-devcontainers', '--no-claude', '--no-copilot', '--no-opencode', '--no-agy', '--no-quotas', ...later], {
+    env: envFor(home, { HOME: home, USERPROFILE: home, CODEX_HOME: elsewhere }), encoding: 'utf8' });
+  assert.equal(own.stderr, '');
+  assert.equal(JSON.parse(own.stdout).limits.codex.acct, digest);
+  // A dev container's newer reading is of the container's login: no acct.
+  const cid = 'c'.repeat(64);
+  put(path.join(home, '.fake-docker', 'containers.json'), JSON.stringify([{ id: cid, name: 'box-c', running: false, finished: '2026-11-24T09:30:00Z', user: 'vscode',
+    labels: { 'devcontainer.local_folder': '/fixtures/c' } }]));
+  rollout(path.join(home, '.fake-docker', cid, 'fs', 'home/vscode/.codex/sessions/2026/11/24/rollout-C.jsonl'), 30, login + 2);
+  const boxed = run(home, ['--no-state', ...later]).limits.codex;
+  assert.deepEqual([boxed.at, 'acct' in boxed], [login + 2, false]);
+  // An API key login has no account id: no acct.
+  fs.writeFileSync(auth, JSON.stringify({ OPENAI_API_KEY: 'made-up-key', tokens: null }));
+  assert.equal('acct' in codex(), false);
+});
+
+// A Codex home whose login can be switched and refreshed, with transcripts of one weekly window.
+function codexSwitchHome(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'usage-codex-switch-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const auth = path.join(home, '.codex', 'auth.json');
+  const resets = Math.floor((Date.now() + 3 * 86_400_000) / 1000);
+  const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+  return {
+    home, state: path.join(home, 'state'),
+    digest: (id) => createHash('sha256').update(`agent-usage-account:codex:${id}`).digest('hex'),
+    // A login (a new file) or a token refresh (the same account written again): when auth.json became it.
+    signIn(id) { pause(); put(auth, JSON.stringify({ tokens: { account_id: id } })); const at = fs.statSync(auth).ctimeMs; pause(); return at; },
+    rollout(name, pct, at) {
+      const ts = new Date(at).toISOString();
+      put(path.join(home, '.codex', 'sessions', '2026', '12', '20', `rollout-${name}.jsonl`), jl(
+        { timestamp: ts, type: 'session_meta', payload: { id: name, session_id: name, cwd: '/fixtures/s' } },
+        { timestamp: ts, type: 'turn_context', payload: { cwd: '/fixtures/s', model: 'gpt-x' } },
+        tokenCount(ts, null, null, { primary: { used_percent: pct, window_minutes: 10080, resets_at: resets }, secondary: null, plan_type: 'pro' })));
+    },
+    saved() { return JSON.parse(fs.readFileSync(path.join(home, 'state', 'limits.json'), 'utf8')); },
+  };
+}
+
+test('limits.codex after a login switch: only the new account\'s readings, under its name, through a token refresh', (t) => {
+  const h = codexSwitchHome(t);
+  const codex = (at, state = ['--state', h.state]) => {
+    const c = run(h.home, [...state, '--no-devcontainers', '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]).limits.codex;
+    return [c.week.pct, c.acct];
+  };
+  const one = h.signIn('made-up-1');
+  h.rollout('a', 80, one - 60_000);
+  // First sight of an account: the history so far is its.
+  assert.deepEqual(codex(one + 60_000), [80, h.digest('made-up-1')]);
+  assert.deepEqual([h.saved().codexAcct, 'codexSince' in h.saved()], [h.digest('made-up-1'), false]);
+  // Another account, which replied 5% with the same reset: account 1's 80% is left out, no drop
+  // waits to be confirmed, and the week kept starts over.
+  const two = h.signIn('made-up-2');
+  h.rollout('b', 5, Math.ceil(two) + 5);
+  assert.deepEqual(codex(two + 60_000), [5, h.digest('made-up-2')]);
+  const switched = h.saved();
+  assert.deepEqual([switched.codexAcct, switched.codexSince], [h.digest('made-up-2'), two]);
+  assert.equal(Object.values(switched.codexWeeks).flat().some(([, pct]) => pct === 80), false);
+  // A token refresh moves auth.json, not the account: the reading from before it is still the login's.
+  const refresh = h.signIn('made-up-2');
+  assert.deepEqual(codex(refresh + 60_000), [5, h.digest('made-up-2')]);
+  assert.equal(h.saved().codexSince, two);
+  // Without state no switch is recorded: account 1's 80% is held against the newer readings (a drop
+  // not yet confirmed), so the week is not named for the login.
+  h.rollout('c', 6, Math.ceil(refresh) + 5);
+  assert.deepEqual(codex(refresh + 60_000), [6, h.digest('made-up-2')]);
+  assert.deepEqual(codex(refresh + 60_000, ['--no-state']), [80, undefined]);
+});
+
+test('the limits step records a Codex login switch and says from when a session reading is the login\'s', (t) => {
+  const h = codexSwitchHome(t);
+  const poll = (at, state = ['--state', h.state]) => run(h.home, [...state, '--limits', '--no-claude', '--no-copilot', '--now', String(Math.ceil(at))]).codexLogin;
+  const one = h.signIn('made-up-1');
+  // First sight: every reading is the login's.
+  assert.deepEqual(poll(one), { acct: h.digest('made-up-1'), since: null });
+  const two = h.signIn('made-up-2');
+  assert.deepEqual(poll(two), { acct: h.digest('made-up-2'), since: two });
+  assert.deepEqual([h.saved().codexAcct, h.saved().codexSince, h.saved().codexWeeks], [h.digest('made-up-2'), two, {}]);
+  // A refresh keeps the switch's time; without state, auth.json's own is all there is.
+  const refresh = h.signIn('made-up-2');
+  assert.equal(poll(refresh).since, two);
+  assert.deepEqual(poll(refresh, ['--no-state']), { acct: h.digest('made-up-2'), since: refresh });
+  // An API key login names none.
+  fs.writeFileSync(path.join(h.home, '.codex', 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'made-up-key', tokens: null }));
+  assert.equal(poll(refresh), undefined);
 });
 
 test('recent: what each project spent in the last 60 and 15 minutes, with and without ripgrep', () => {

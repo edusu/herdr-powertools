@@ -236,7 +236,7 @@ test('Copilot months: kept in copilot.json, the earlier ones printed with their 
   assert.deepEqual(Object.keys(kept.months).sort(), [String(OLD_RESETS), String(RESETS)]);
   // limits.json and history.json keep their own keys only.
   const limits = JSON.parse(fs.readFileSync(path.join(state, 'limits.json'), 'utf8'));
-  assert.deepEqual(Object.keys(limits).sort(), ['claudeChecks', 'claudeWeeks', 'codexWeeks', 'v']);
+  assert.deepEqual(Object.keys(limits).sort(), ['claudeAt', 'claudeChecks', 'claudeWeeks', 'codexWeeks', 'v']);
   const hist = JSON.parse(fs.readFileSync(path.join(state, 'history.json'), 'utf8'));
   assert.deepEqual(Object.keys(hist).sort(), ['paths', 'rows', 'sessions', 'v']);
   // The old call's day is settled: kept in history with its requests.

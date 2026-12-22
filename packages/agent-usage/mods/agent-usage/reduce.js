@@ -221,7 +221,7 @@ export function prepare(docs, now, rules = {}, prices = {}) {
     for (const id of QUOTA_AGENT_IDS) {
       const reading = doc.limits?.[id];
       if (id === "agy" && reading) {
-        limits[id] = mergeAgy(limits[id], { ...reading, weekMachine: machine, shortMachine: machine }, now);
+        limits[id] = mergeAgy(limits[id], reading, now, machine);
       } else if (reading && (!limits[id] || reading.at > limits[id].at)) {
         limits[id] = id === "copilot" ? { ...reading, cacheMachine: machine } : reading;
       }
@@ -416,7 +416,7 @@ export function weekView(data, now, agent = "claude") {
   const month = agent === "copilot";
   const lim = data[agent];
   const week = month ? lim?.month : lim?.week;
-  const origin = agent === "agy" ? { shortAt: lim?.shortAt, weekMachine: lim?.weekMachine, shortMachine: lim?.shortMachine } : {};
+  const origin = agent === "agy" && lim ? { label: lim.label, shortAt: lim.shortAt, weekMachine: lim.weekMachine, shortMachine: lim.shortMachine } : {};
   const SLOT = month ? DAY_MS : HOUR_MS;
   const len = month ? (week?.resets && week?.start && week.start < week.resets ? week.resets - week.start : 30 * DAY_MS) : WEEK_MS;
   const days = month ? MONTH_MAX_DAYS : undefined;
@@ -899,7 +899,7 @@ export function importedViews(data, quotas, prefs, now, snapshotAt = now) {
   }
   const views = {};
   // Keep hidden views so that showing a subscription requires no rescan.
-  for (const q of subscriptionReadings(native, quotas, { ...prefs, hidden: {} }, now, true)) {
+  for (const q of subscriptionReadings(native, quotas, { ...prefs, showHidden: true }, now, true)) {
     if (!q.source) continue;
     const split = QUOTA_AGENT_IDS.includes(q.id);
     const rows = split && Array.isArray(data.rows) ? data.rows : [];

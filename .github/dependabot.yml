@@ -1,0 +1,30 @@
+# Once a month, Dependabot opens a pull request for what this repository pins: the actions in
+# .github/workflows/ and the Go modules of the database helper. All updates of one kind come in one
+# pull request. A version must be a week old first, so a harmful release has time to be found.
+# The Pillow version in checks.yml is not covered: it changes by hand, with the gallery files.
+
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci(repo)"
+
+  - package-ecosystem: "gomod"
+    directory: "/packages/database-explorer/helper"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    groups:
+      go-modules:
+        patterns: ["*"]
+    commit-message:
+      prefix: "build(database-explorer)"

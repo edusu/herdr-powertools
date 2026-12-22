@@ -1,7 +1,7 @@
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, home, shared, setShared, window as app } from "herdr";
 import { QUOTA_AGENTS, ONLINE_QUOTAS, agentOn } from "./usage-agents.js";
-import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, cliId, isCli, isCodexCli, pollReadings } from "./subscriptions.js";
+import { settingsSources, ONLINE_CHECKS, copilotTarget, hostName, HIDDEN_QUOTAS, QUOTA_LINKS, quotaPrefs, quotaId, subscriptionName, linkTargets, sourceGroups, cliId, isCli, isCodexCli, pollReadings, pollNative } from "./subscriptions.js";
 import { simpleMode } from "./usage-mode.js";
 import { button, caption, pathRow, row, section, toggle } from "./settings-ui.js";
 
@@ -85,7 +85,9 @@ function linkPage(view, t, source, targets, cache, prefs, name) {
     const detail = hidden ? "Hidden. Linking will turn Show on for the combined subscription."
       : "Show here controls both sources after linking.";
     const replaces = prefs.links[target];
-    const warning = replaces ? " Linking here removes this source’s unavailable link." : "";
+    // A self-link (Keep separate) is no unavailable link: it stays.
+    const stale = replaces && replaces !== target;
+    const warning = stale ? " Linking here removes this source’s unavailable link." : "";
     page.child(row(t, name(target), host + detail + warning,
       button(t, "confirm-" + target, hidden ? "Same account · link and show" : "Same account", cx => {
         // The confirmation may outlive a file scan or a change in permissions.
@@ -100,10 +102,10 @@ function linkPage(view, t, source, targets, cache, prefs, name) {
           const files = [...(current.quotas ?? []), ...live.codexSources];
           const q = files.find(item => quotaId(item) === id);
           if (!q || !linkTargets(q, files, live.links).includes(target) ||
-              files.some(item => live.links[quotaId(item)] === id)) return back(cx);
+              files.some(item => quotaId(item) !== id && live.links[quotaId(item)] === id)) return back(cx);
         }
         const links = { ...live.links, [id]: cacheTarget ?? target };
-        if (replaces) delete links[target];
+        if (stale) delete links[target];
         if (hidden) change(HIDDEN_QUOTAS, target, false);
         setShared(QUOTA_LINKS, links);
         back(cx);
@@ -124,21 +126,32 @@ export function subscriptionSettings(view, t, cx) {
   const value = id => agentOn(shared, id) ? limits[id] : null;
   const cache = value("copilot");
   const cacheTarget = copilotTarget(cache);
-  const readings = pollReadings(value("claude"), value("codex"), now, cache, value("agy"), limits.quotas ?? [], { ...prefs, hidden: {} }, cliRows);
+  const readings = pollReadings(value("claude"), value("codex"), now, cache, value("agy"), limits.quotas ?? [], { ...prefs, showHidden: true }, cliRows);
   const sources = new Map([...quotas.map(q => [quotaId(q), q]), ...cliRows.map(q => [cliId(q), q])]);
   const targets = id => isCli(id) ? (cacheTarget ? ["copilot"] : []) : linkTargets(sources.get(id), quotas, prefs.links);
+  // The groups both views draw: links, then the same account (subscriptions.js).
+  const native = pollNative(value("claude"), value("codex"), now);
+  const groups = sourceGroups(native, quotas, prefs);
   const destination = id => {
     const saved = prefs.links[id];
     if (isCli(id)) return cacheTarget && saved === cacheTarget ? "copilot" : null;
-    return saved && targets(id).includes(saved) ? saved : null;
+    const g = groups.get(id);
+    return g?.how === "link" ? g.id : null;
   };
+  const merged = id => groups.get(id)?.how === "auto" ? groups.get(id).id : null;
   const incoming = new Map();
   for (const id of sources.keys()) {
-    const target = destination(id);
+    const target = destination(id) ?? merged(id);
     if (!target) continue;
     if (!incoming.has(target)) incoming.set(target, []);
-    incoming.get(target).push(name(id));
+    incoming.get(target).push(name(id) + (merged(id) ? " (same account)" : ""));
   }
+  // A hidden source stays out of the automatic merge: say where it would go once shown.
+  const whenShown = id => {
+    if (prefs.hidden[id] !== true || !sources.get(id)?.acct) return null;
+    const g = sourceGroups(native, quotas, { ...prefs, hidden: { ...prefs.hidden, [id]: false } }).get(id);
+    return g?.how === "auto" ? g.id : null;
+  };
   const combined = id => {
     const names = incoming.get(id);
     if (!names) return "";
@@ -166,8 +179,8 @@ export function subscriptionSettings(view, t, cx) {
     : "Hidden limits still update. Online checks run here and on connected machines. They’re off by default.",
     controls([setupLink("claude", "Set up Claude"), setupLink("pi", "Set up Pi")]));
   for (const a of QUOTA_AGENTS) {
-    const reading = readings.find(r => r.id === a.id);
-    const resets = [reading?.week, reading?.fiveHour, ...(reading?.shorts ?? []), reading, ...Object.values(reading?.free ?? {})]
+    const matches = readings.filter(r => a.id === "agy" ? r.id.startsWith("agy:") : r.id === a.id);
+    const resets = matches.flatMap(r => [r.week, r.fiveHour, ...(r.shorts ?? []), r, ...Object.values(r.free ?? {})])
       .map(r => r?.resets).filter(Boolean);
     const expired = resets.length && resets.every(time => time <= now);
     const online = ONLINE_QUOTAS.find(q => q.id === a.id);
@@ -178,7 +191,7 @@ export function subscriptionSettings(view, t, cx) {
       const { key, name } = online;
       const allowed = shared(key) === true;
       if (enabled && a.id === "codex") detail = "Sessions offline or ChatGPT via Codex CLI.";
-      if (enabled && a.id === "agy" && !allowed) detail = "Limits require an online check. Usage works offline.";
+      if (enabled && a.id === "agy") detail = allowed ? "Show controls all Agy model groups." : "Limits require an online check. Usage works offline.";
       if (enabled && a.id === "copilot" && cache?.at) {
         detail = `${cacheTarget ? "Cache" : "Session reading"} · ${hostName(cache.cacheMachine, prefs.masked)}`;
       }
@@ -192,28 +205,37 @@ export function subscriptionSettings(view, t, cx) {
     subs.child(row(t, online?.name ?? a.name, detail, controls(actions), a.id));
   }
   const accounts = section(t, "Additional sources",
-    simple ? "To refresh local limits, open Agent Usage and press R. Link only apps that use the same account."
-      : "To refresh, press R in Agent Usage. Link only sources for the same account.");
+    (simple ? "To refresh local limits, open Agent Usage and press R." : "To refresh, press R in Agent Usage.") +
+      " Sources that name their account merge with the same account by themselves. Link others only for the same account.");
   if (!sources.size) accounts.child(caption(t, "No additional readings yet. For Pi, send a message after setup. Some replies contain no limits."));
   for (const [id, q] of sources) {
     const saved = prefs.links[id];
+    const self = saved === id;
     const dest = destination(id);
+    const auto = merged(id);
+    const pending = whenShown(id);
     const actions = [];
-    if (saved) actions.push(button(t, "unlink-" + id, "Unlink", () => change(QUOTA_LINKS, id, null)));
-    if (!dest && !incoming.has(id) && targets(id).length) {
-      actions.push(button(t, "link-" + id, saved ? "Review link…" : "Link…", cx => {
+    if (saved && !self) actions.push(button(t, "unlink-" + id, "Unlink", () => change(QUOTA_LINKS, id, null)));
+    // A self-link is the owner's "keep separate": it only turns the automatic merge off.
+    if (auto) actions.push(button(t, "separate-" + id, "Keep separate", () => change(QUOTA_LINKS, id, id)));
+    if (self) actions.push(button(t, "merge-" + id, "Merge automatically", () => change(QUOTA_LINKS, id, null)));
+    if (!dest && !auto && !incoming.has(id) && targets(id).length) {
+      actions.push(button(t, "link-" + id, saved && !self ? "Review link…" : "Link…", cx => {
         view.linking = { id, cacheTarget: isCli(id) ? cacheTarget : null };
         view.handle?.focus();
         cx.notify();
       }));
     }
-    if (!dest) actions.push(visibility(id));
+    if (!dest && !auto) actions.push(visibility(id));
     const reset = Math.max(q.week?.resets ?? 0, q.fiveHour?.resets ?? 0, q.resets ?? 0,
       q.free?.chat?.resets ?? 0, q.free?.completions?.resets ?? 0);
     const state = q.unlimited ? "Unlimited" : reset <= now ? "Awaiting reading"
       : (now - q.at >= 21_600_000 ? "Stale · " : "Read ") + age(q.at, now);
     const association = dest ? `Linked to ${name(dest)} · ${prefs.hidden[dest] ? "hidden" : "shown"} there`
+      : auto ? `Merged automatically with ${name(auto)} (same account) · ${prefs.hidden[auto] ? "hidden" : "shown"} there`
       : incoming.has(id) ? combined(id)
+      : self ? "Kept separate"
+      : pending ? `Same account as ${name(pending)} · merges when shown`
       : isCodexCli(id) && !q.key ? "Separate · CLI returned no account ID"
       : isCli(id) && !cacheTarget ? "Separate · no identifiable cache"
       : saved ? (isCli(id) ? "Cache changed. Confirm the account again." : "Linked source unavailable")
@@ -222,7 +244,8 @@ export function subscriptionSettings(view, t, cx) {
   }
   for (const [id, target] of Object.entries(prefs.links)) {
     if (sources.has(id) || !(id.startsWith("q:") || isCli(id) || isCodexCli(id))) continue;
-    const detail = isCodexCli(id) ? "Previous Codex login or unavailable CLI · saved link to " + name(target)
+    const detail = target === id ? "Unavailable · kept separate"
+      : isCodexCli(id) ? "Previous Codex login or unavailable CLI · saved link to " + name(target)
       : isCli(id) ? "CLI unavailable · saved Copilot link" : `Unavailable · linked to ${name(target)}`;
     accounts.child(row(t, name(id), detail, button(t, "unlink-" + id, "Unlink", () => change(QUOTA_LINKS, id, null)), id));
   }

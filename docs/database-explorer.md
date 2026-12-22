@@ -4,14 +4,14 @@
 
 ## Setup
 
-Install the Power Tools layout, Hide Names, Power Tools Settings and Database Explorer together. The helper is a separate executable. This version requires Go 1.24 or newer to build it from the checkout. On macOS or Linux, from the repository root, run
+Install the Power Tools layout, Hide Names, Power Tools Settings and Database Explorer together. The helper is a separate executable. This version requires Go 1.26 or newer to build it from the checkout. On macOS or Linux, from the repository root, run
 
 ```sh
 mkdir -p "$HOME/.local/bin"
 (cd packages/database-explorer/helper && go build -o "$HOME/.local/bin/herdr-db" .)
 ```
 
-On Windows, run `go build -o herdr-db.exe .` inside the helper folder and put the executable in a folder on PATH. Ensure Herdr can find it on PATH and rebuild when updating. No database client or background server is needed for the explorer itself.
+On Windows, run `go build -o herdr-db.exe .` inside the helper folder and put the executable in a folder on PATH. Ensure Herdr can find it on PATH and rebuild when updating. No database client or background server is needed for the explorer itself. The drivers support MySQL 8.0, MariaDB 10.11, PostgreSQL 14 and newer. Older servers may work, but the drivers no longer support them.
 
 ## Hide Names
 

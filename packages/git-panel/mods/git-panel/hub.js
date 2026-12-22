@@ -39,12 +39,30 @@ async function json(args, cwd, on) {
   return JSON.parse(r.stdout || "null");
 }
 
+// A remote's address as { host, name: "owner/repo" }, or null. GitHub takes SSH on port 443 as
+// ssh.github.com.
+export function remoteOf(address) {
+  const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]\/*([^/]+\/[^/]+?)(?:\.git)?\/*$/i.exec(address);
+  return m ? { host: m[1].toLowerCase().replace(/^ssh\.github\.com$/, "github.com"), name: m[2] } : null;
+}
+
 // The repository as GitHub names it: { name: "owner/repo", url }, or null when it is not there
-// (or `gh` is not, or is not logged in).
+// (or `gh` is not, or is not logged in). When `origin` is another repository on the same server
+// (a fork, with `upstream` the project gh reads), `origin` and `originName` name it: its branches
+// are there, and its pull requests are the ones of a branch.
 export async function repo(cwd, on) {
   try {
-    const r = await json(["repo", "view", "--json", "nameWithOwner,url"], cwd, on);
-    return r?.url ? { name: r.nameWithOwner, url: r.url } : null;
+    const [r, o] = await Promise.all([json(["repo", "view", "--json", "nameWithOwner,url"], cwd, on),
+      exec("git", ["remote", "get-url", "origin"], { cwd, on, timeout: TIMEOUT }).catch(() => null)]);
+    if (!r?.url) return null;
+    const host = /^https:\/\/([^/]+)/.exec(r.url)?.[1].toLowerCase(), at = o?.code === 0 ? remoteOf(o.stdout.trim()) : null;
+    const same = (name) => name.toLowerCase() === String(r.nameWithOwner).toLowerCase();
+    let fork = at?.host === host && !same(at.name) ? at.name : null;
+    // A repository that was renamed keeps answering to its old name: ask for its name now.
+    if (fork) fork = await json(["repo", "view", `${host}/${fork}`, "--json", "nameWithOwner"], cwd, on)
+      .then((x) => x?.nameWithOwner || fork, () => fork);
+    if (fork && same(fork)) fork = null;
+    return { name: r.nameWithOwner, url: r.url, ...(fork && { origin: `https://${host}/${fork}`, originName: fork }) };
   } catch { return null; }
 }
 
@@ -99,10 +117,10 @@ function failedCheck(check) {
 // { prs: [{ branch, oid, cross, number, title, url, draft, checks, failure }], runs: { sha: { state, url, name, id } },
 // releases: { tag: { latest, pre, draft } }, running }. A part that could not be read is empty.
 // `running`: a workflow is under way, so it is worth looking again soon.
-export async function read(cwd, on) {
+export async function read(cwd, on, repo) {
   const quiet = (p) => p.catch(() => []);
   const [prs, runs, releases] = await Promise.all([
-    quiet(json(["pr", "list", "--state", "open", "--limit", String(MOST), "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,url,statusCheckRollup"], cwd, on)),
+    quiet(json(["pr", "list", "--state", "open", "--limit", String(MOST), "--json", "number,title,headRefName,headRefOid,isDraft,isCrossRepository,headRepositoryOwner,headRepository,url,statusCheckRollup"], cwd, on)),
     quiet(json(["run", "list", "--limit", String(MOST), "--json", "databaseId,headSha,status,conclusion,workflowName,url"], cwd, on)),
     quiet(json(["release", "list", "--limit", String(MOST), "--json", "tagName,isLatest,isPrerelease,isDraft"], cwd, on)),
   ]);
@@ -117,9 +135,12 @@ export async function read(cwd, on) {
         if (check.id || !failure) failure = check;
       }
     }
-    // `cross`: from a fork. Its branch has the name of one here only by chance, unless it is
-    // of the same commit (main.js looks).
-    out.prs.push({ branch: p.headRefName, oid: p.headRefOid, cross: Boolean(p.isCrossRepository), number: p.number, title: p.title, url: p.url, draft: Boolean(p.isDraft), checks, failure });
+    // `cross`: not from the repository `origin` is. Its branch has the name of one here only by
+    // chance, unless it is of the same commit (main.js looks). With a fork there, that goes for the
+    // project's own branches too: the fork's `main` is not the project's.
+    const from = `${p.headRepositoryOwner?.login}/${p.headRepository?.name}`.toLowerCase();
+    const cross = repo?.originName ? from !== repo.originName.toLowerCase() : Boolean(p.isCrossRepository);
+    out.prs.push({ branch: p.headRefName, oid: p.headRefOid, cross, number: p.number, title: p.title, url: p.url, draft: Boolean(p.isDraft), checks, failure });
   }
   for (const r of runs ?? []) {
     const s = state(r.status, r.conclusion);

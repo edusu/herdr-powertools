@@ -131,6 +131,37 @@ test('rejects invalid and oversized files without hiding a good 0% reading', t =
   assert.deepEqual(run(now, '--limits', '--no-state').quotas, [quota]);
 });
 
+test('an account digest is forwarded when well formed, and a bad one drops only itself', t => {
+  const { put, run } = fixture(t);
+  const acct = 'a1'.repeat(32);
+  put('good.json', { ...quota, account: 'one', acct });
+  for (const [i, bad] of ['A1'.repeat(32), 'a1'.repeat(31), 'a1'.repeat(33), 42, null].entries()) {
+    put(`bad-${i}.json`, { ...quota, account: `bad-${i}`, acct: bad });
+  }
+  for (const flags of [['--limits', '--no-state'], ['--limits'], []]) {
+    const quotas = run(now, ...flags).quotas;
+    assert.equal(quotas.length, 6, flags.join(' '));
+    assert.equal(quotas.find((q) => q.account === 'one').acct, acct);
+    assert.deepEqual(quotas.filter((q) => 'acct' in q).map((q) => q.account), ['one']);
+  }
+});
+
+test('another known account under the same slugs starts the imported history over', t => {
+  const { put, run } = fixture(t);
+  const a = 'a1'.repeat(32), b = 'b2'.repeat(32);
+  const read = (offset, pct, acct) => {
+    const at = now + offset * minute;
+    put('pi.json', { ...quota, at, acct, week: { ...quota.week, pct } });
+    return run(at, '--limits').quotas[0];
+  };
+  assert.equal(read(0, 80, a).week.pct, 80);
+  assert.equal(read(10, 5, a).week.pct, 80); // the same account: a drop waits to be confirmed
+  const other = read(20, 5, b);
+  assert.deepEqual([other.acct, other.week.pct, other.week.trail, other.week.restarts], [b, 5, [[now + 20 * minute, 5]], []]);
+  // No digest: the trail stays the last known account's.
+  assert.equal(read(30, 3).week.pct, 5);
+});
+
 test('ignores symlinks to files and directories', { skip: process.platform === 'win32' }, t => {
   const { home, dir, run } = fixture(t);
   const other = path.join(home, 'elsewhere');

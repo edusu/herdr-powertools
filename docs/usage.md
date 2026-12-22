@@ -48,6 +48,16 @@ Click **Settings** in Agent Usage or open [Power Tools Settings](powertools-sett
 - **Check online** allows an enabled CLI to contact its provider [here and on connected machines](#online-quota-checks). Hiding a limit leaves this permission unchanged.
 - **Additional sources** lists quota files and readings from Codex CLI and Copilot CLI found by the dashboard or sidebar. If a source is missing, press `r` in Agent Usage. For Pi, send a message first. Some replies contain no limits.
 
+#### Same account, one row
+
+A subscription can be read by several apps: Claude Code and other apps can report your Claude limits, and Codex, Codex CLI and other apps your ChatGPT ones. When a reading names its account, Agent Usage merges it into the row that reads the same account, so each subscription shows once whichever app used it. No link is needed.
+
+- **What names an account.** The [Claude statusline helper](#set-up-claude-code) and the Codex reader (from Codex CLI’s sign-in), the [Codex online check](#online-quota-checks) and any [quota file](#add-a-local-quota-source) with an `acct` field. Agent Usage keeps a one-way digest of the account ID, never the ID, an email or a name.
+- **Where it joins.** The built-in Claude or Codex row of the same account first. A row is also known by the readings you [linked](#link-two-readings) into it. A built-in row with nothing of its own (Codex used only through Codex CLI or another app, with no session files) takes the account when all of that provider’s readings name the same one, so it still shows as **Codex**. Otherwise readings of one account form one row of their own.
+- **What stays apart.** Different accounts, readings that name no account (Pi, an older statusline helper) and hidden sources. A source of a hidden subscription's account stays on its own too. A merged source works exactly like a linked one: the chart, forecast and history are the same.
+- **Your word wins.** A link you made stays as it is. **Keep separate** beside a merged source shows it on its own, and **Merge automatically** undoes that.
+- **Switching Claude Code between accounts.** The built-in Claude row is the account Claude Code replied with last. After a switch it stays the old account’s until a reply from the new one (in a session started after the switch, its second reply), then starts over from that reply: a reading is never shown for an account it isn’t from. Another app’s reading of each account moves in or out of the row with it. The row’s saved history starts over at a switch: the old account’s isn’t kept. Two Claude Code profiles signed in to different accounts at once move the row to whichever replied last, each with its own reading.
+
 #### Link two readings
 
 1. Verify that both apps use the same subscription. Leave them **Unlinked** if you’re unsure.
@@ -86,6 +96,8 @@ When wrapping a command, the helper saves the quota fields and passes the origin
 
 **Verify either setup.** Restart Claude Code, send a message, then press `r` in Agent Usage. The helper writes `~/.claude/statusline/.usage-cache.json` only when [Claude Code’s statusline input](https://code.claude.com/docs/en/statusline) supplies a valid limit. If neither window is present, it leaves the previous cache alone.
 
+The helper also records a digest of the signed-in account, read from `~/.claude.json` (or `.claude.json` in `CLAUDE_CONFIG_DIR`) only when that file changed. Other apps’ readings of the same account then [join the Claude row](#same-account-one-row) by themselves. After updating Agent Usage, the digest appears with Claude Code’s next reply.
+
 ![Custom statusline instructions and cache format in Power Tools Settings](images/claude-statusline.webp)
 
 ### Set up Pi
@@ -121,10 +133,11 @@ Turn off **Check online** to prevent new checks. A running command may finish. T
 
 On Windows the optional online checks use Windows PowerShell to keep each command and its child processes together. If the system prevents that setup, Agent Usage skips the command. Local usage collection still works.
 
-**Codex.** Each machine uses its own Codex CLI sign-in to ask for five-hour and weekly account limits through [Codex app-server](https://developers.openai.com/codex/app-server/). This requires a ChatGPT login. Agent Usage starts no conversation and reads no credentials. It keeps the latest readings separate from session history and Pi files.
+**Codex.** Each machine uses its own Codex CLI sign-in to ask for five-hour and weekly account limits through [Codex app-server](https://developers.openai.com/codex/app-server/). This requires a ChatGPT login. The check starts no conversation and reads no credentials. Apart from the check, Agent Usage reads the account ID from Codex CLI’s sign-in file and saves only a digest of it. It keeps the latest readings separate from session history and Pi files.
 
 - Each machine appears as a separate **Codex CLI** source. Remote rows include the machine name. Link a source to the built-in Codex row or an independent Codex file only if both use the same subscription.
 - A link is specific to the machine and a digest of the account ID. A different ID requires a new confirmation. If the CLI supplies no ID, the reading stays separate. You can hide an old session reading with **Show**.
+- With an account ID, the reading also [joins the Codex row](#same-account-one-row) of the same account without a link. The Codex row knows its account from Codex CLI’s sign-in (`~/.codex/auth.json`), checked by the sidebar about once a minute and at each full refresh. When you sign in to another account, the Codex row leaves out every reading from before the switch and starts its saved history over. It has no reading of the new account until that account’s first reply. A Codex session that was open before the switch keeps using the old account, so its next reply appears under the new one. Restart such sessions after a switch. A reading from a dev container names no account.
 - A failed check leaves the previous reading at its original age. A partial reply for the same account updates only the window it contains. Signing out clears that machine’s online reading on the next check. Disabling checks hides CLI readings and leaves session and Pi readings available.
 
 **Copilot.** The built-in row identifies the machine with the newest cache or session reading. The online check asks Copilot CLI for its account quota without starting a chat. Each machine’s **Copilot CLI** reading starts separately because the reply has no verified account ID.
@@ -133,7 +146,9 @@ On Windows the optional online checks use Windows PowerShell to keep each comman
 - If the selected cache entry or machine changes, the CLI reading stays separate. Choose **Review link…** to confirm the new source. **Unlink before changing the CLI login** on the same machine. Agent Usage cannot detect that change from the CLI response.
 - Chat, Completions and premium requests update independently. After linking, a premium update keeps each cached Free balance visible until it resets or a newer balance arrives. Each balance shows its own age. The [offline cache](#copilot-quota-and-charges) still works if a check fails or you switch it off.
 
-**Antigravity.** Agent Usage runs `agy usage --json` and takes the most used live model group for each window on each machine. It chooses the newest live weekly and five-hour readings independently, so a partial reply on one machine keeps the other machine’s remaining window visible. Switching off online checks hides the built-in limits. Transcript collection works offline.
+**Antigravity.** Agent Usage runs `agy usage --json` and shows a separate limit and forecast for each model group. Agy Gemini comes first, then Agy Claude/GPT, then other groups by name. Each group uses its own latest live weekly and five-hour readings across machines. Groups at 0% in both windows still save history but stay hidden. If all groups are at 0%, you see Gemini or the first available group. One Agy switch controls all groups. Switching off online checks hides the built-in limits. Transcript collection works offline.
+
+**Burning now** shows one project list for all Agy groups. Agy transcripts give token counts but do not say which limit each reply used. The list shows tokens for the last hour and leaves out the hourly percentage.
 
 **Using different accounts across machines?** The built-in readers still choose readings across machines by agent. That selection cannot verify that every machine uses the same account. Explicit links apply to additional sources.
 
@@ -157,6 +172,7 @@ An app can write a small JSON file in `~/.local/state/herdr-usage/quotas/` on th
 - Supply `week`, `fiveHour` or both. Use the percentage **used** for `pct`, a number from 0 to 100. Zero is valid. Omit a missing window. An expired window waits for a new reading.
 - Use 1–24 lowercase letters, digits or dashes for each identifier. Start `provider` and `source` with a letter. The optional `account` can also start with a digit. Use distinct, non-sensitive labels. Leave out credentials, access tokens and raw headers.
 - Use a regular, non-hidden `.json` file of at most 8 KiB. Agent Usage checks up to 256 directory entries and reads up to 32 files. It ignores symbolic links. For matching provider, source and account labels, the newest valid observation wins.
+- **Optional `acct`:** a one-way digest naming the account, so the reading [merges with the same account](#same-account-one-row). Use the lowercase hex SHA-256 of `agent-usage-account:<provider>:<account ID>`, 64 characters, with `claude` or `codex` as the provider and the ID the provider gives the account. Never write the ID itself. Any other value is ignored and the reading kept. When a file’s `acct` changes, its history starts over.
 
 Press `r` on the dashboard and look in **Subscriptions → Additional sources**. Removing the file removes that reading on the next successful refresh. Saved links can be removed with **Unlink**.
 

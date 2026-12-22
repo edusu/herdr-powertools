@@ -12,7 +12,7 @@ docs/screenshots/retake.sh
 
 It takes about ten minutes. It builds the sandbox from nothing (deleting the last one), starts it, sets the scene, takes the shots, closes it, and frames the shots into `docs/images/`. The sandbox's window opens in a corner of the screen and is minimized at once: your own Herdr is not touched, and can stay open.
 
-It needs macOS, Herdr installed with `herdr-app` and `hc` on the `PATH`, `python3` with [Pillow](https://python-pillow.org), `node`, `rg`, `git`, `rsync`, `cwebp` (`brew install webp`) and Go 1.24 or newer, which the database step uses to build herdr-db. The shots are 2220×1410, taken on a display of one pixel a point: on a Retina display a shot has twice the pixels, and the boxes in `pictures.json` no longer fit.
+It needs macOS, Herdr installed with `herdr-app` and `hc` on the `PATH`, `python3` with [Pillow](https://python-pillow.org), `node`, `rg`, `git`, `rsync`, `cwebp` (`brew install webp`) and Go 1.26 or newer, which the database step uses to build herdr-db. The shots are 2220×1410, taken on a display of one pixel a point: on a Retina display a shot has twice the pixels, and the boxes in `pictures.json` no longer fit.
 
 Then look at what changed (`git status docs/images`) before committing: the times, the figures and the newest commits in the pictures differ from run to run.
 
@@ -83,7 +83,7 @@ A change to a zoom, to a panel's width or to how a pane is split moves the boxes
 - **The usage widget sits above the sidebar's lists**, so the crop boxes of the `sidebar`, `stats` and `agents` shots start under it. Its block grows from 62 px to 84 px for three agents only after the widget's own poll. All three steps set it to 84 px first (`widget_grown`). A box that starts higher has the widget's last row ("tight: heading for …") as the top of its card. When the widget gets another row or height, measure those boxes again.
 - **The Usage dialog keeps its layout through a zoom change:** close it and open it again.
 - The `agents` step selects **Under their spaces** and captures the Power Tools options under Look. It gives the first demo agent a two-task Claude checklist and a working helper. A second helper waits inside the folded Lab folder. On exit the script removes the demo session record, ends both helpers and restores the settings. Run `./make.sh agents-under-spaces` to frame both shots.
-- **The database step** builds herdr-db with Go 1.24 or newer and seeds the sandbox panel with a temporary SQLite catalog.
+- **The database step** builds herdr-db with Go 1.26 or newer and seeds the sandbox panel with a temporary SQLite catalog.
 - **The diff step selects Split explicitly.** It produces the same layout if the step is run again in the same sandbox.
 - **An overlay's `at` is in window pixels**, not in the app's own.
 - The `providers` step opens Power Tools Settings → Agent Usage from the dashboard and closes both dialogs. It then enables Simple mode for the compact limits picture and switches it back off. It runs last. It writes one fictional Claude reading from Pi into the sandbox’s local quota directory. Run it after the Usage shots so their widget still has three rows. The `settings` step captures External Apps, Features and Quick Actions and opens section `usage` directly, shows Forecast with a split weekday schedule and Sunday off, restores the default schedule, then shows the Custom statusline guide using `setup: "statusline"` and the Pi extension paths using `setup: "pi"`. Those paths must be from the demo home.

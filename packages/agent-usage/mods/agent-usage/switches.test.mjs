@@ -10,26 +10,26 @@ import * as reduce from "./reduce.js";
 import { HOUR_MS, WEEK_MS } from "./pace.js";
 import { byDanger, limitBlock, verdict, widgetRows } from "./limits.js";
 import * as rules from "./model-rules.js";
-import { beginCheck, hostName, ONLINE_CHECKS, mergeAgy, codexFiveHour, settingsSources, POLL_SOURCES, quotaPrefs, collectionKey, quotaFlags, subscriptionName, linkedViewAt } from "./subscriptions.js";
+import { beginCheck, hostName, ONLINE_CHECKS, mergeAgy, codexFiveHour, settingsSources, POLL_SOURCES, quotaPrefs, collectionKey, quotaFlags, subscriptionName, visibleAgy, linkedViewAt } from "./subscriptions.js";
 
 const source = name => new URL(name, import.meta.url);
 const dashboard = "agent-usage.limits";
-const panel = { ...mode, prepareRemote, layoutOptions: () => ({}), codexFiveHour, quotaPrefs, collectionKey, quotaFlags, subscriptionName, linkedViewAt, shared: () => undefined, AGENT_LIST: AGENTS, AGENT_IDS, COLLECT_DEVCONTAINERS, QUOTA_AGENT_IDS, agentOf, agentsOn, HOUR_MS, WEEK_MS };
+const panel = { ...mode, prepareRemote, layoutOptions: () => ({}), codexFiveHour, quotaPrefs, collectionKey, quotaFlags, subscriptionName, visibleAgy, linkedViewAt, shared: () => undefined, AGENT_LIST: AGENTS, AGENT_IDS, COLLECT_DEVCONTAINERS, QUOTA_AGENT_IDS, agentOf, agentsOn, HOUR_MS, WEEK_MS };
 
 test("the widget applies switches on redraw and ignores a poll for the old selection", async () => {
   const { cx, settle } = events();
   const now = Date.now(), week = { at: now, pct: 0, resets: now + WEEK_MS };
-  const state = { [dashboard]: { at: now, claude: week, codex: { week }, copilot: { ...week, start: now - WEEK_MS }, agy: week },
+  const state = { [dashboard]: { at: now, claude: week, codex: { week }, copilot: { ...week, start: now - WEEK_MS }, agy: { gemini: { label: "Agy Gemini", at: now, week } } },
     "agent-usage.agyQuotaNetwork": true };
   const shared = key => state[key];
   const mod = view(source("glance.js"), { layoutOptions: () => ({}), shared, mergeAgy, codexFiveHour, settingsSources, POLL_SOURCES, setShared: (key, value) => { state[key] = value; }, checking: () => true, app: () => ({ active: true }), AGENTS, quotaAgentsOn, quotaPrefs, widgetRows,
     theme: () => ({}), layout: () => null });
   mod.init(cx, "side");
-  mod.side = (_t, rows) => rows.map(r => r.agent);
+  mod.side = (_t, rows) => rows.map(r => r.agent.split(":")[0]);
   const polls = [];
   mod.readLimits = async on => { polls.push(AGENT_IDS.filter(on)); return {}; };
   mod.readClaude = async () => week;
-  mod.readAgy = async () => week;
+  mod.readAgy = async () => state[dashboard].agy;
   let release;
   mod.readCodex = () => new Promise(resolve => { release = resolve; });
   assert.deepEqual(mod.render(cx), QUOTA_AGENT_IDS);
@@ -504,7 +504,7 @@ test("local failure leaves an unfinished remote check interrupted and preserves 
   const success = Date.now() - 60_000;
   const state = { [provider.key]: true, [ONLINE_CHECKS]: [{ id: provider.id, host: "slow", ok: true, success, started: success }] };
   const { mod, cx, calls, shared } = dashboardScan(["slow", "fast"], state);
-  const quota = { code: 0, stdout: JSON.stringify({ rows: [], limits: { agy: { at: Date.now() } } }) };
+  const quota = { code: 0, stdout: JSON.stringify({ rows: [], limits: { agy: { gemini: { label: "Agy Gemini", at: Date.now(), week: { pct: 10, resets: Date.now() + WEEK_MS } } } } }) };
   const job = mod.collect(cx);
   await turn();
   const [local, slow, fast] = calls;

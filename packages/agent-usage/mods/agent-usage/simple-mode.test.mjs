@@ -58,7 +58,7 @@ test("a shortcut hands off to one compact overlay and toggles it closed", async 
   assert.equal(dialog.render(cx)[0].pct, 13);
   assert.equal(timers.size, 1);
   await dialog.collect(cx);
-  assert.deepEqual(calls, [["node", "--limits"]]);
+  assert.deepEqual(calls, [["node", "--limits", "--no-codex"]]);
   open({ overlay: "default" });
   assert.deepEqual(closed, ["default", "default", "small"]);
   assert.equal(opened.length, 1);
