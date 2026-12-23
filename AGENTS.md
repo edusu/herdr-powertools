@@ -4,7 +4,9 @@ This repository holds Herdr Power Tools: a layout and its mods for the Herdr app
 
 **Read Herdr's manual, `~/.config/herdr-app/AGENTS.md`, in full before changing anything, unless it is already in your context.** It is the manual for the installed version. Herdr rewrites it on every start, so it is never copied into this repository. The type files it names (`gpui-kit.d.ts`, `herdr.d.ts`) are beside it. Where the manual says "this folder", it means the Herdr home, not this checkout.
 
-Claude Code gets the manual and this file through the imports in `CLAUDE.md`. Codex reads this file and opens the manual itself.
+Claude Code reads this file by itself while no `CLAUDE.md` exists here or in a folder above, so do not add one, and gets the manual through the import below once external imports are approved for this project. Codex, and Claude Code without that approval, open the manual themselves.
+
+@~/.config/herdr-app/AGENTS.md
 
 ## What is custom
 
