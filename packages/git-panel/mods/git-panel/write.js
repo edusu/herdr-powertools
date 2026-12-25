@@ -1,27 +1,26 @@
-// A commit message written by a coding agent's command-line program: `copilot -p`,
-// `claude -p` or `codex exec`, with the change and earlier messages as its prompt.
+// A commit message written by a coding agent's command-line program, with the change and
+// earlier messages as its prompt. Each program has its own file, `writer-<tool>.js`.
 //
 // The program runs on this machine, also for a repository on another one: git is read there,
 // and what it said is in the prompt. It is given no tools and no project: it runs in the home
-// folder and answers once. Claude and Codex keep no session; Copilot keeps a local session
-// record. Whatever is in the diff goes to the program's provider.
+// folder and answers once. The diff can hold text a stranger wrote, so a program that can't be
+// started without tools isn't started. Claude and Codex keep no session; Copilot keeps a local
+// session record. Whatever is in the diff goes to the program's provider.
 
 import { exec, home } from "herdr";
 import { READ } from "./git.js";
 import { needsGit, sh } from "./sh.js";
+import { claude } from "./writer-claude.js";
+import { codex } from "./writer-codex.js";
+import { copilot } from "./writer-copilot.js";
 
-// With no saved choice, use the first model whose CLI is installed. A model's name is the
-// program's own: `copilot --model`, `claude --model`, `codex exec --model`. Copilot's
-// "auto" picks an available model. The button uses Herdr's Copilot icon or the tool's glyph
-// (`claude.svg`, `codex.svg` in this folder). No other agent runner is needed.
-export const WRITERS = [
-  { id: "claude:haiku", tool: "claude", model: "haiku", label: "Claude · Haiku" },
-  { id: "claude:sonnet", tool: "claude", model: "sonnet", label: "Claude · Sonnet" },
-  { id: "codex:gpt-6-luna", tool: "codex", model: "gpt-6-luna", label: "Codex · GPT-6 Luna" },
-  { id: "codex:gpt-6.1-terra", tool: "codex", model: "gpt-6.1-terra", label: "Codex · GPT-6.1 Terra" },
-  { id: "copilot:auto", tool: "copilot", model: "auto", label: "Copilot · Auto" },
-  { id: "copilot:gpt-5.3-codex", tool: "copilot", model: "gpt-5.3-codex", label: "Copilot · GPT-5.3 Codex" },
-];
+// A writer is { tool, name, models, run(who, text, timeout), icon?, color? }. `tool` is also
+// the program's name, and a model's id is the program's own. `run` must start the program with
+// no tools, and resolves with what `exec` gave, or { error } when it didn't start it. Without
+// `icon`, this folder's `<tool>.svg` is drawn. With no saved choice, the first model in this
+// order whose program is installed writes.
+export const WRITERS = [claude, codex, copilot].flatMap(({ models, name, ...adapter }) =>
+  models.map(([model, title]) => ({ ...adapter, id: `${adapter.tool}:${model}`, model, label: `${name} · ${title}` })));
 export const writer = (id, tools) => WRITERS.find((w) => id ? w.id === id : tools?.has(w.tool));
 
 // Check the local PATH from the same folder as write(), even for remote worktrees.
@@ -141,30 +140,23 @@ export function clean(text) {
   return body ? `${heading.trim()}\n\n${wrap(body)}` : heading.trim();
 }
 
+// Claude Code adds a file to the request when the prompt names it as `@path`, Copilot an image
+// named that way, and Codex a skill named as `$name`: by themselves, with every tool off. A diff
+// can hold both, so the prompt holds neither sign: their full-width forms stand for them, and the
+// answer gets them back. A character put beside the sign is not enough: in `@<it>/../file` it is
+// a folder that `..` leaves.
+const WIDE = { "@": "\uff20", "$": "\uff04" };
+const withoutMentions = (text) => `${text.replace(/[@$]/g, (sign) => WIDE[sign])}
+
+In the data above, ${WIDE["@"]} stands for the at sign and ${WIDE["$"]} for the dollar sign.`;
+const withSigns = (text) => text.replaceAll(WIDE["@"], "@").replaceAll(WIDE["$"], () => "$");
+
 // Runs the program. Resolves with { message } or { error }.
 export async function write(who, text) {
-  const args = who.tool === "codex"
-    // Read-only and with no session kept: it has nothing to do but answer.
-    ? ["exec", "--model", who.model, "-c", 'model_reasoning_effort="low"', "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--color", "never", text]
-    : who.tool === "copilot"
-    // Only the answer: no tools, built-in MCP servers, project instructions or remote export.
-    // A nonempty allowlist matching no tool: CLI 1.0.64 ignores an empty value.
-    ? ["-p", text, "-s", "--model", who.model, ...(who.model === "auto" ? [] : ["--effort", "low"]), "--available-tools=__none__", "--disable-builtin-mcps", "--no-custom-instructions", "--no-ask-user", "--no-auto-update", "--no-remote-export", "--no-color"]
-    // No tools, no MCP servers, no commands, no session kept.
-    : ["-p", text, "--model", who.model, "--tools", "", "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence", "--output-format", "text"];
   try {
-    if (who.tool === "copilot") {
-      // Tool-less writers must not start the user's or plugins' MCP servers.
-      const servers = await exec("copilot", ["mcp", "list", "--json"], { cwd: home(), timeout: 10000 });
-      if (servers.code !== 0) return { error: `${who.label} could not list MCP servers: ${servers.stderr.trim().slice(0, 200)}` };
-      // Every server must be named to be disabled: without the list of them, don't start.
-      let listed;
-      try { listed = JSON.parse(servers.stdout)?.mcpServers; } catch {}
-      if (!listed || typeof listed !== "object" || Array.isArray(listed)) return { error: `${who.label} could not list MCP servers: unexpected response` };
-      for (const name of Object.keys(listed)) args.push("--disable-mcp-server", name);
-    }
-    const r = await exec(who.tool, args, { cwd: home(), timeout: TIMEOUT });
-    const message = clean(r.stdout);
+    const r = await who.run(who, withoutMentions(text), TIMEOUT);
+    if (r.error) return r;
+    const message = clean(withSigns(r.stdout));
     if (r.code !== 0 || !message) {
       const said = r.stderr.split("\n").map((l) => l.trim()).filter(Boolean).pop();
       return { error: `${who.label} did not answer${said ? `: ${said.slice(0, 200)}` : ""}` };

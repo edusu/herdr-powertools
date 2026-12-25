@@ -37,7 +37,6 @@ const MOD = "git-panel";
 const DIFF = "git-diff", EDITOR = "file-editor";
 const ICON = (name) => `mods/${MOD}/${name}.svg`;
 const CHROME = (name) => `mods/workspace-chrome/${name}.svg`;
-const CLAUDE = "#d97757";
 
 // The most graph columns drawn (a wider history is drawn with its last columns on top of each other).
 const LANES = 9;
@@ -1542,8 +1541,8 @@ export default class GitPanel extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); this.generate(cx); cx.notify(); })
         .on_mouse_down("right", () => this.chooseWriter())
         .child(this.writing ? svg(CHROME("spinner")).size(z(13)).spin(900) : svg(ICON("write")).size(z(13)).flex_none())
-        .when(Boolean(who), (e) => e.child(svg(who.tool === "copilot" ? "icons/copilot.svg" : ICON(who.tool)).size(z(11)).flex_none()
-          .when(who.tool === "claude", (icon) => icon.text_color(CLAUDE))))
+        .when(Boolean(who), (e) => e.child(svg(who.icon ?? ICON(who.tool)).size(z(11)).flex_none()
+          .when(Boolean(who.color), (icon) => icon.text_color(who.color))))
         .child(div().min_w(0).truncate().child(label)))
       .child(this.button(t, "git-choose-writer", CHROME("chevron-down"), "Choose commit-message writer", () => this.chooseWriter()));
   }
