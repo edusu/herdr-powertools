@@ -1,4 +1,4 @@
-// collect.mjs: Claude Code, Codex, Copilot, OpenCode, Antigravity CLI and local subscription
+// collect.mjs: Claude Code, Codex, Copilot, OpenCode, Mistral Vibe, Antigravity CLI and local subscription
 // readings on this machine, as one JSON document.
 //
 //   node collect.mjs [flags]
@@ -10,13 +10,15 @@
 //   --no-rg         don't use ripgrep even when it is on PATH
 //   --now <ms>      the time to count days from (tests)
 //   --no-devcontainers  skip Docker and show only host usage, without removing container history
-//   --no-claude, --no-codex, --no-copilot, --no-opencode, --no-agy  skip that agent and leave its history,
+//   --no-claude, --no-codex, --no-copilot, --no-opencode, --no-agy, --no-mistral  skip that agent and leave its history,
 //                   limits and models out of the answer (kept on disk)
 //   --docker-timeout <ms>  how long docker may take to answer (default 3000; a copy gets 10 times that)
 //   --pretty        indent the JSON
-//   --limits        local quota files and caches, optional Codex and Copilot checks
+//   --limits        local quota files and caches, optional Claude, Codex, Mistral and Copilot checks
 //   --no-quotas     skip local quota files (for connected machines)
+//   --claude-quota-network   allow Claude Code to read weekly account and Fable limits online
 //   --codex-quota-network    allow Codex CLI to read ChatGPT account limits online
+//   --mistral-quota-network  allow Vibe to read the monthly account budget
 //   --copilot-quota-network  allow Copilot CLI to refresh its quota online
 //   --agy-quota-network  allow `agy usage --json` to refresh quotas (may contact its backend)
 //   --agy-limits    only Agy's limits and limits.json: the sidebar's 5-minute poll
@@ -26,6 +28,7 @@
 //   --no-omp-quotas  remove the quota files --omp-quotas wrote (ompOff)
 //
 // Environment:
+//   VIBE_HOME           where Vibe keeps its files (default <home>/.vibe), unless --home is given
 //   COPILOT_HOME        where Copilot CLI keeps its files (default <home>/.copilot), when --home
 //                       is not given
 //   COPILOT_CACHE_HOME  where Copilot CLI keeps its cache, with copilot-user-cache.json (default the
@@ -40,7 +43,9 @@
 //                       For the tests, whose stand-in for docker is a script: Windows starts no
 //                       script by its name. Unset or empty: `docker`, from PATH.
 //   HERDR_USAGE_AGY     the command run in place of `agy`, as a JSON array of strings (for tests).
+//   HERDR_USAGE_CLAUDE  the same for Claude Code's optional quota request.
 //   HERDR_USAGE_COPILOT the same for Copilot CLI's optional quota request.
+//   HERDR_USAGE_VIBE_APP_SERVER  the same for Vibe's optional quota request.
 //   HERDR_USAGE_OMP     the same for omp's limits (--omp-quotas).
 //
 // Node >= 18, no dependencies. Prints one JSON document on stdout; errors go to
@@ -62,11 +67,14 @@
 //             hourly trail, recent samples and its restarts (week: { pct, resets, trail, samples, restarts },
 //             codexTrail) and the earlier weeks' peaks (weeks)
 //             agy: optional Antigravity five-hour and weekly windows by model group
+//             mistral: optional monthly Vibe budget
+//             claudeOnline: optional weekly account and Fable limits, separate from the statusline
 //             codexOnline: optional five-hour and weekly account windows, separate from sessions
 //             copilotOnline: optional CLI snapshot, isolated from the cache and its history
 //   cacheAt   local Copilot cache scan time, including scans that find no entry
 //   quotas    additional readings from local files, by source, provider and optional account, with
-//             `acct` when the file names the account (accountDigest)
+//             `acct` when the file names the account (accountDigest), and Claude Code's readings of
+//             the accounts it isn't on now (claudeSources())
 //   limits.claude.acct, limits.codex.acct, limits.codexOnline.acct: the same digest, when known
 //   codexLogin  --limits only: the host Codex login's digest and from when a session reading is its
 //             ({ acct, since }, codexFrom()), for the widget, which reads the session file itself
@@ -196,14 +204,16 @@ const isOpenAI = (provider) => typeof provider !== 'string' || provider === '' |
 const CLAUDE_NEEDLES = ['"usage":{', '"type":"cost-state"', '"type":"ai-title"'];
 const CODEX_NEEDLES = ['"type":"session_meta"', '"type":"turn_context"', '"type":"token_count"'];
 const COPILOT_NEEDLES = ['"type":"assistant.message"', '"type":"session.model_change"', '"type":"session.shutdown"', '"type":"session.start"', '"type":"session.resume"', '"type":"session.usage_record"', '"premium_interactions":{'];
-const NEEDLES = { claude: CLAUDE_NEEDLES, codex: CODEX_NEEDLES, copilot: COPILOT_NEEDLES };
+const NEEDLES = { claude: CLAUDE_NEEDLES, codex: CODEX_NEEDLES, copilot: COPILOT_NEEDLES, mistral: ['"completion_succeeded"', '"agent_config"'] };
 const AGENTS = [...Object.keys(NEEDLES), 'opencode', 'agy'];
+// These keep their own state by conversation, so their rows never enter history.json.
+const OWN_HISTORY = new Set(['agy', 'mistral']);
 
 // ---------------------------------------------------------------- arguments
 
 function parseArgs(argv) {
   const o = { home: null, state: undefined, rg: true, now: null, pretty: false, help: false, limits: false,
-    quotas: true, agyLimits: false, agyQuotaNetwork: false, codexQuotaNetwork: false, copilotQuotaNetwork: false,
+    quotas: true, agyLimits: false, agyQuotaNetwork: false, claudeQuotaNetwork: false, codexQuotaNetwork: false, copilotQuotaNetwork: false,
     ompQuotas: false, ompQuotaNetwork: false, ompOff: false, devcontainers: true, dockerTimeout: 3000, off: [] };
   for (let i = 0; i < argv.length; i++) {
     let a = argv[i];
@@ -224,6 +234,8 @@ function parseArgs(argv) {
     else if (a === '--no-quotas') o.quotas = false;
     else if (a === '--agy-limits') o.agyLimits = true;
     else if (a === '--agy-quota-network' && inline === null) o.agyQuotaNetwork = true;
+    else if (a === '--claude-quota-network' && inline === null) o.claudeQuotaNetwork = true;
+    else if (a === '--mistral-quota-network' && inline === null) o.mistralQuotaNetwork = true;
     else if (a === '--codex-quota-network' && inline === null) o.codexQuotaNetwork = true;
     else if (a === '--copilot-quota-network' && inline === null) o.copilotQuotaNetwork = true;
     else if (a === '--omp-quotas' && inline === null) o.ompQuotas = true;
@@ -272,12 +284,13 @@ function readJson(p) {
 // Every regular *.jsonl under root, symlinks not followed (as ripgrep does).
 function walk(root, out) {
   let ents;
-  try { ents = fs.readdirSync(root, { withFileTypes: true }); } catch { return; }
+  try { ents = fs.readdirSync(root, { withFileTypes: true }); } catch { return []; }
   for (const e of ents) {
     const p = path.join(root, e.name);
     if (e.isDirectory()) walk(p, out);
     else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(p);
   }
+  return ents;
 }
 
 // Calls onLine(start, end) for each whole line of data that holds one of the needles.
@@ -428,7 +441,7 @@ function expandHome(p, home) {
 }
 
 // copilotHome: Copilot CLI's folder (COPILOT_HOME, else <home>/.copilot). off: agents not read.
-function findSources(home, copilotHome = path.join(home, '.copilot'), off = []) {
+function findSources(home, copilotHome = path.join(home, '.copilot'), off = [], vibeHome = path.join(home, '.vibe')) {
   const src = [];
   const add = (agent, roots) => {
     const r = off.includes(agent) ? [] : roots.filter(isDir);
@@ -437,8 +450,12 @@ function findSources(home, copilotHome = path.join(home, '.copilot'), off = []) 
   add('claude', [path.join(home, '.claude', 'projects')]);
   add('codex', [path.join(home, '.codex', 'sessions'), path.join(home, '.codex', 'archived_sessions')]);
   add('copilot', [path.join(copilotHome, 'session-state')]);
+  add('mistral', [path.join(vibeHome, 'logs', 'session', 'unified')]);
   for (const s of src) {
-    for (const r of s.roots) walk(r, s.files);
+    for (const r of s.roots) {
+      const entries = walk(r, s.files);
+      if (s.agent === 'mistral') s.sessions = entries.filter(e => e.isDirectory()).map(e => path.join(r, e.name));
+    }
     s.files.sort();
     s.fileTimes = new Map();
     for (const f of s.files) {
@@ -711,20 +728,39 @@ function codexLogin(home) {
 }
 
 // The account the Codex history in limits.json is of (`codexAcct`), and since when (`codexSince`).
-// A host login of another account is a switch: the weeks start over, and a transcript reading from
-// before the time auth.json became the new login's is the account's before, never this one's
-// (history() leaves it out). The switch's time is kept: a token refresh moves auth.json later
-// but keeps the account, and changes nothing. History kept before accounts were recorded is the
-// first account's (no `codexSince`). → whether `l` changed
+// A host login of another account is a switch: the weeks are kept under the account they are of
+// (`codexOthers`: { digest: { at, weeks } }, at the switch's time), the new one's come back, and a
+// host transcript's reading from before the time auth.json became the new login's is the account's
+// before, never this one's (history() leaves it out). `codexPast` keeps who was signed in until
+// then ([digest, from (null: always), to], oldest first), so a reading no full collection had seen
+// at the switch still reaches its own account (codexLate()). The switch's time is kept: a token
+// refresh moves auth.json later but keeps the account, and changes nothing. History kept before
+// accounts were recorded is the first account's (no `codexSince`). → whether `l` changed
 function codexAccount(l, login) {
   if (!login || l.codexAcct === login.acct) return false;
   if (l.codexAcct !== undefined) {
-    l.codexWeeks = {};
+    const others = new Map(accountEntries(l.codexOthers));
+    others.set(l.codexAcct, { at: login.at, weeks: l.codexWeeks ?? {} });
+    l.codexWeeks = plain(others.get(login.acct)?.weeks);
+    others.delete(login.acct);
+    l.codexOthers = newestAccounts(others);
+    l.codexPast = [...codexPast(l), [l.codexAcct, l.codexSince ?? null, login.at]].slice(-CODEX_PAST);
     l.codexSince = login.at;
   }
   l.codexAcct = login.acct;
   return true;
 }
+
+const CODEX_PAST = 64; // sign-ins kept: a reading of an older one has long been collected
+const codexPast = (l) => (Array.isArray(l.codexPast) ? l.codexPast : [])
+  .filter((p) => Array.isArray(p) && ACCT.test(p[0]) && (p[1] === null || Number.isFinite(p[1])) && Number.isFinite(p[2]));
+
+// What limits.json keeps of the accounts not in use, by digest: valid entries, and the newest.
+const ACCOUNTS_KEPT = 8; // the current one included
+const plain = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const accountEntries = (v) => Object.entries(plain(v)).filter(([a, e]) => ACCT.test(a) && e && typeof e === 'object');
+const newestAccounts = (map) => (map.size
+  ? Object.fromEntries([...map].sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0)).slice(0, ACCOUNTS_KEPT - 1)) : undefined);
 
 // From when a host transcript's reading is the login's: since the recorded switch to it, or all of
 // them when none was recorded. Without that record (no state, or limits.json of another account),
@@ -732,7 +768,7 @@ function codexAccount(l, login) {
 const codexFrom = (l, login) => (l && l.codexAcct === login.acct ? l.codexSince ?? null : login.at);
 
 function quotaCommand(name, home, customHome) {
-  const mock = process.env['HERDR_USAGE_' + name.toUpperCase()];
+  const mock = process.env['HERDR_USAGE_' + name.toUpperCase().replaceAll('-', '_')];
   if (mock) {
     try {
       const cmd = JSON.parse(mock);
@@ -807,8 +843,8 @@ exit $process.ExitCode
 // Quote each native argument separately, including trailing backslashes.
 const winArg = value => '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/\\+$/, s => s + s) + '"';
 
-function spawnQuota(cmd, args, stdin = 'ignore') {
-  const options = { stdio: [stdin, 'pipe', 'ignore'], windowsHide: true };
+function spawnQuota(cmd, args, stdin = 'ignore', launch = {}) {
+  const options = { ...launch, stdio: [stdin, 'pipe', 'ignore'], windowsHide: true };
   if (process.platform !== 'win32') {
     return spawn(cmd[0], [...cmd.slice(1), ...args], { ...options, detached: true });
   }
@@ -821,7 +857,7 @@ function spawnQuota(cmd, args, stdin = 'ignore') {
   }
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   return spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_QUOTA],
-    { ...options, env: { ...process.env, HERDR_QUOTA_EXE: exe, HERDR_QUOTA_ARGS: line } });
+    { ...options, env: { ...(options.env ?? process.env), HERDR_QUOTA_EXE: exe, HERDR_QUOTA_ARGS: line } });
 }
 
 function watchQuota(child, timeout, closed) {
@@ -851,15 +887,83 @@ function watchQuota(child, timeout, closed) {
   return stop;
 }
 
-// Codex app-server uses newline-delimited JSON over stdio. Ask only for
-// account information and quota. The CLI owns its login and any token refresh.
-function codexRequest(cmd, fixedTime) {
+// The fields the Agent SDK declares in SDKControlGetUsageResponse. A window that is unreadable
+// or unknown is null, so its last reading stands. One that isn't reported is absent, so its
+// last reading goes (beginClaudeCheck()).
+function claudeObservation(result, at) {
+  const { seven_day: week, model_scoped: models } = result?.rate_limits ?? {};
+  const known = Array.isArray(models);
+  if (!week && !known) return null;
+  const read = w => {
+    const pct = w.utilization, resets = typeof w.resets_at === 'string' ? Date.parse(w.resets_at) : NaN;
+    return Number.isFinite(pct) && pct >= 0 && pct <= 100 && resets > at && resets <= at + (10080 + 5) * 60_000
+      ? { pct, resets } : null;
+  };
+  const reading = { at };
+  if (week) reading.week = read(week);
+  // An empty list means no model has a limit. Without a list, nothing is known about them.
+  const fable = known ? models.find(w => w?.display_name === 'Fable') : null;
+  if (fable) reading.fable = read(fable);
+  else if (!known) reading.fable = null;
+  return reading.week === null && reading.fable === null ? null : reading;
+}
+
+// The statusline omits model-specific limits. Send one control request and close
+// stdin without a user message. Claude Code handles the subscription login.
+function refreshClaudeQuota(home, customHome, fixedTime) {
+  const cmd = quotaCommand('claude', home, customHome);
+  if (!cmd) return null;
   return new Promise(resolve => {
-    const child = spawnQuota(cmd, ['-s', 'read-only', '-a', 'never', 'app-server'], 'pipe');
+    const env = { ...process.env };
+    delete env.ANTHROPIC_API_KEY;
+    const args = ['-p', '--safe-mode', '--no-session-persistence',
+      '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
+    let child;
+    try { child = spawnQuota(cmd, args, 'pipe', { env }); } catch { return resolve(null); }
     if (!child) return resolve(null);
     let reply;
-    const stop = watchQuota(child, 15_000, ok => resolve(ok ? reply : null));
-    const send = (method, params, id) => child.stdin.write(JSON.stringify({ method, params, id }) + '\n');
+    const stop = watchQuota(child, 15_000, ok => resolve(ok ? reply ?? null : null));
+    const bytes = Buffer.alloc(256 * 1024);
+    let offset = 0, size = 0;
+    child.stdout.on('data', chunk => {
+      if (reply !== undefined) return;
+      if (size + chunk.length > bytes.length) return stop();
+      size += chunk.copy(bytes, size);
+      while (offset < size) {
+        const end = bytes.subarray(0, size).indexOf(10, offset);
+        if (end < 0) return;
+        const line = bytes.toString('utf8', offset, end);
+        offset = end + 1;
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; } // Startup diagnostics.
+        const r = msg?.type === 'control_response' ? msg.response : null;
+        if (r?.request_id !== 'usage' || r.subtype !== 'success') continue;
+        reply = claudeObservation(r.response, fixedTime ?? Date.now());
+        return;
+      }
+    });
+    child.stdin.end(JSON.stringify({ type: 'control_request', request_id: 'usage',
+      request: { subtype: 'get_usage', skip_behaviors: true } }) + '\n');
+  });
+}
+
+// Both app servers use newline-delimited JSON over stdio. Ask only for
+// account information and quota. The CLI owns its login and any token refresh.
+function requestQuota(cmd, fixedTime, provider, mistralKey) {
+  return new Promise(resolve => {
+    const vibe = provider === 'mistral';
+    const child = vibe
+      ? spawnQuota(cmd, ['--disable-external-monitoring', '--no-target-preload'], 'pipe', {
+          cwd: os.tmpdir(),
+          env: { ...process.env, MISTRAL_API_KEY: mistralKey, VIBE_ENABLE_MCP: 'false',
+            VIBE_INCLUDE_PROJECT_CONTEXT: 'false', VIBE_SESSION_LOGGING__ENABLED: 'false' },
+        })
+      : spawnQuota(cmd, ['-s', 'read-only', '-a', 'never', 'app-server'], 'pipe');
+    if (!child) return resolve(null);
+    let reply;
+    // A Vibe budget stands however the process ends: without it, the browser login's would replace it.
+    const stop = watchQuota(child, 15_000, ok => resolve(ok || vibe ? reply : null));
+    const send = (method, params, id) => child.stdin.write(JSON.stringify({ ...(vibe && { jsonrpc: '2.0' }), method, params, id }) + '\n');
     const bytes = Buffer.alloc(256 * 1024);
     let offset = 0, size = 0, expected = 1;
     child.stdout.on('data', chunk => {
@@ -876,14 +980,37 @@ function codexRequest(cmd, fixedTime) {
         if (msg?.id !== expected || msg.method) continue;
         // Older app-servers expect null parameters for this account read.
         // Use a new request id and keep the original deadline and byte cap.
-        if (expected === 3 && (msg.error?.code === -32600 || msg.error?.code === -32602)) {
+        if (!vibe && expected === 3 && (msg.error?.code === -32600 || msg.error?.code === -32602)) {
           send('account/rateLimits/read', null, ++expected);
           continue;
+        }
+        // Vibe reads the stored sign-in here, before it uses the network.
+        if (vibe && !mistralKey && expected === 2 && msg.error?.code === 'unauthorized') {
+          reply = { mistralSignedOut: true };
+          return child.stdin.end();
         }
         if (msg.error || !msg.result) return stop();
         if (expected === 1) {
           send('initialized', {});
-          send('account/read', { refreshToken: false }, ++expected);
+          if (vibe) {
+            // Vibe scopes account/read to a session. An ephemeral session runs no turn.
+            send('session/start', { kind: 'ephemeral', agentConfig: { headless: true, disabledTools: ['*'] } }, ++expected);
+          } else send('account/read', { refreshToken: false }, ++expected);
+        } else if (vibe && expected === 2) {
+          const sessionId = msg.result.state?.session?.id;
+          if (!sessionId) return stop();
+          send('account/read', { sessionId }, ++expected);
+        } else if (vibe) {
+          const { budget, status } = msg.result.account ?? {};
+          const at = fixedTime ?? Date.now(), resets = Date.parse(budget?.resetAt), pct = budget?.usagePercentage;
+          const start = monthBefore(resets);
+          reply = Number.isFinite(pct) && pct >= 0 && resets > at && start <= at
+            ? { mistral: { at, month: { start, resets, pct: Math.min(100, pct) } } }
+            // Vibe also answers when the sign-in was rejected or the request failed.
+            : mistralKey ? null
+            : status === 'ready' ? { mistralSignedOut: false }
+            : status === 'unauthorized' || status === 'missing_key' ? { mistralSignedOut: true } : null;
+          return child.stdin.end();
         } else if (expected === 2) {
           const account = msg.result.account;
           if (account?.type !== 'chatgpt') {
@@ -897,7 +1024,7 @@ function codexRequest(cmd, fixedTime) {
         }
       }
     });
-    send('initialize', { clientInfo: { name: 'herdr_agent_usage', version: '1' } }, expected);
+    send('initialize', { clientInfo: { name: 'herdr_agent_usage', version: '1', ...(vibe && { entrypoint: 'programmatic' }) } }, expected);
   });
 }
 
@@ -924,10 +1051,16 @@ function codexObservation(result, at) {
   return reading.week || reading.fiveHour ? { codexOnline: reading } : { codexAccountKey: key };
 }
 
-async function refreshCodexQuota(home, customHome, fixedTime) {
+async function refreshQuota(provider, home, customHome, fixedTime) {
   try {
-    const cmd = quotaCommand('codex', home, customHome);
-    return cmd && await codexRequest(cmd, fixedTime);
+    const cmd = quotaCommand(provider === 'mistral' ? 'vibe-app-server' : 'codex', home, customHome);
+    if (!cmd) return null;
+    if (provider === 'mistral' && process.env.MISTRAL_API_KEY?.trim()) {
+      // An API key can authenticate without a monthly budget. Vibe binds the login at initialization.
+      const quota = await requestQuota(cmd, fixedTime, provider, process.env.MISTRAL_API_KEY);
+      if (quota) return quota;
+    }
+    return await requestQuota(cmd, fixedTime, provider);
   } catch { return null; }
 }
 
@@ -1490,6 +1623,72 @@ function keepAgy(file, transcripts, meta) {
     }
   }
   if (changed) writeAtomic(file, { v: STATE_V, conversations: [...conversations.values()] });
+}
+
+// ---------------------------------------------------------------- Mistral Vibe
+
+// Under the state lock, after the journal scan. Keep the summary's total, never the
+// part of it still without a reply: that part shrinks when a reply is recovered.
+// `seen` is that total at each scan that found more, `[time, in, out, cr]`, for vibeUnseen():
+// the newest of an hour, and always the first.
+// Adds the saved sessions whose folder is gone to `sessions`.
+function keepVibe(file, sessions, now) {
+  const hour = at => Math.floor(at / 3600_000);
+  const kept = new Map(readState(file, () => ({ v: STATE_V, sessions: [] })).sessions.map(s => [s.id, s]));
+  const present = new Set(sessions.map(s => s.id));
+  for (const id of kept.keys()) {
+    if (!present.has(id)) sessions.push({ id, project: null, model: null, sub: null, total: null, steps: new Map() });
+  }
+  let changed = false;
+  for (const s of sessions) {
+    const old = kept.get(s.id);
+    s.project ??= old?.project ?? null;
+    s.model ??= old?.model ?? null;
+    s.sub ??= old?.sub ?? false;
+    if (old?.total && !(s.total && tokSum(s.total) >= tokSum(old.total))) s.total = old.total;
+    for (const [seq, ts, input, out, cr, model] of old?.steps ?? []) {
+      const step = s.steps.get(seq);
+      if (!step) s.steps.set(seq, { ts, in: input, out, cr, cw: 0, model });
+      else step.model ??= model;
+    }
+    if (!s.steps.size && !s.total) continue;
+    s.seen = [...old?.seen ?? []];
+    const last = s.seen.at(-1);
+    if (s.total && !(last && last[1] + last[2] + last[3] >= tokSum(s.total))) {
+      if (s.seen.length > 1 && hour(last[0]) === hour(now)) s.seen.pop();
+      s.seen.push([now, s.total.in, s.total.out, s.total.cr]);
+    }
+    const steps = Array.from(s.steps, ([seq, m]) => [seq, m.ts, m.in, m.out, m.cr, m.model ?? null]).sort((a, b) => a[0] - b[0]);
+    const entry = { id: s.id, project: s.project, model: s.model, sub: s.sub, total: s.total, seen: s.seen, steps };
+    if (JSON.stringify(entry) !== JSON.stringify(old)) {
+      kept.set(s.id, entry);
+      changed = true;
+    }
+  }
+  if (changed) writeAtomic(file, { v: STATE_V, sessions: [...kept.values()] });
+}
+
+// The tokens of a session that no known reply accounts for, by when they were used. Vibe deletes a
+// reply with its journal, about two turns later, so between two scans most of them are lost. What
+// the total gained between two scans was used between them: it gets the time of the first reply
+// known from there, or of the later scan. What was there at the first scan gets the session's start.
+function vibeUnseen({ total, seen, steps }) {
+  if (!total) return [];
+  const F = ['in', 'out', 'cr'];
+  const scans = seen?.length ? seen : [[Infinity, total.in, total.out, total.cr]];
+  const parts = scans.map(([at, ...sums], i) => {
+    const [from, ...before] = i ? scans[i - 1] : [-Infinity, 0, 0, 0];
+    const known = [...steps.values()].filter(m => m.ts > from && (m.ts <= at || i === scans.length - 1));
+    const part = { ts: i ? known.reduce((ts, m) => Math.min(ts, m.ts), at) : total.ts };
+    F.forEach((f, k) => { part[f] = known.reduce((left, m) => left - m[f], sums[k] - before[k]); });
+    return part;
+  });
+  // A total can be written after its reply was read: more replies than total then, and less in the
+  // next part. Take it from there, else from the part before, so that the sum stays the total's.
+  const move = (a, b) => { for (const f of F) if (a[f] < 0) { b[f] += a[f]; a[f] = 0; } };
+  for (let i = 0; i < parts.length - 1; i++) move(parts[i], parts[i + 1]);
+  for (let i = parts.length - 1; i > 0; i--) move(parts[i], parts[i - 1]);
+  return F.every(f => parts[0][f] >= 0) ? parts.filter(p => p.in + p.out + p.cr > 0) : [];
 }
 
 // ---------------------------------------------------------------- dev containers, through docker
@@ -2099,6 +2298,8 @@ class Collector {
     this.claude = new Map(); // file -> state
     this.codex = new Map();
     this.copilot = new Map();
+    this.mistral = new Map();
+    this.mistralModels = new Map(); // session folder -> [sequence, model] of each recorded change
     this.heads = new Map(); // file -> its first cwd, for files that are not on this disk
   }
 
@@ -2112,7 +2313,87 @@ class Collector {
     if (!o || typeof o !== 'object') { this.bad++; return; }
     if (src.agent === 'claude') this.claudeLine(src, file, o);
     else if (src.agent === 'copilot') this.copilotLine(src, file, o);
+    else if (src.agent === 'mistral') this.vibeLine(file, o);
     else this.codexLine(src, file, o);
+  }
+
+  vibeLine(file, record) {
+    // A result also appears as an action_result and in a cumulative snapshot.
+    // Only the accepted core input has both the per-request usage and its time.
+    const input = record.payload?.input;
+    if (record.type === 'projection_delta') {
+      const model = record.payload?.session_api?.agent_config?.completion?.model;
+      if (typeof model !== 'string' || !Number.isSafeInteger(record.sequence)) return;
+      const dir = path.dirname(path.dirname(file));
+      if (!this.mistralModels.has(dir)) this.mistralModels.set(dir, []);
+      this.mistralModels.get(dir).push([record.sequence, model]);
+      return;
+    }
+    if (record.type !== 'core_input' || input?.command?.type !== 'completion_succeeded') return;
+    const usage = input.command.result?.usage, ts = input.determinism?.time_unix_ms;
+    const cached = usage?.cached_input_tokens ?? 0;
+    if (!Number.isSafeInteger(record.sequence) || !Number.isSafeInteger(ts) || ts <= 0 ||
+        ![usage?.input_tokens, usage?.output_tokens, cached].every(n => Number.isSafeInteger(n) && n >= 0) ||
+        cached > usage.input_tokens) return;
+    const journal = path.dirname(file);
+    if (path.basename(journal) !== 'journal') return;
+    const dir = path.dirname(journal);
+    if (!this.mistral.has(dir)) this.mistral.set(dir, new Map());
+    this.mistral.get(dir).set(record.sequence, { ts, in: usage.input_tokens - cached,
+      out: usage.output_tokens, cr: cached, cw: 0 });
+  }
+
+  // The journal names the model only when it changes. Each generation's snapshot, named
+  // after its last sequence number, holds the one in use when the next segment starts.
+  vibeModels(dir, steps) {
+    const models = [...(this.mistralModels.get(dir) ?? [])];
+    let generations = [];
+    try { generations = fs.readdirSync(path.join(dir, 'generations')); } catch {}
+    for (const name of generations) {
+      const model = readJson(path.join(dir, 'generations', name, 'projection-state.json'))?.session_api?.agent_config?.completion?.model;
+      if (/^\d+$/.test(name) && typeof model === 'string') models.push([Number(name), model]);
+    }
+    models.sort((a, b) => a[0] - b[0]);
+    for (const [seq, step] of steps) step.model = models.findLast(([from]) => from < seq)?.[1];
+  }
+
+  vibeSession(dir) {
+    const steps = this.mistral.get(dir) ?? new Map();
+    if (steps.size) this.vibeModels(dir, steps);
+    const entry = readJson(path.join(dir, 'listing-summary.json'))?.entry;
+    const meta = readJson(path.join(dir, 'meta.json'));
+    const project = entry?.metadata?.cwd ?? meta?.environment?.working_directory ?? meta?.repository_root;
+    const model = meta?.config?.model_name ?? entry?.metadata?.active_model ?? meta?.config?.active_model;
+    const usage = entry?.session?.tokenUsage;
+    const cached = usage?.cachedInputTokens ?? 0;
+    const total = { ts: entry?.session?.createdAt, in: usage?.inputTokens - cached, out: usage?.outputTokens, cr: cached };
+    return {
+      id: path.basename(dir),
+      project: typeof project === 'string' ? project : null,
+      model: typeof model === 'string' ? model : null,
+      sub: entry || meta ? Boolean(entry?.metadata?.parent_session_id ?? meta?.parent_session_id) : null,
+      total: total.ts > 0 && Object.values(total).every(n => Number.isSafeInteger(n) && n >= 0) ? total : null,
+      steps,
+    };
+  }
+
+  vibeSessions(sources, stateDir, now) {
+    const sessions = (sources.find(s => s.agent === 'mistral')?.sessions ?? []).map(dir => this.vibeSession(dir));
+    const file = stateDir && path.join(stateDir, 'mistral.json');
+    if (file && (sessions.length || exists(file))) {
+      try {
+        fs.mkdirSync(stateDir, { recursive: true });
+        withLock(stateDir, () => keepVibe(file, sessions, now));
+      } catch (e) {
+        process.stderr.write(`collect: Vibe history not kept: ${e.message}\n`);
+      }
+    }
+    for (const s of sessions) {
+      const model = s.model ?? 'unknown';
+      for (const step of s.steps.values()) step.model ??= model;
+      for (const [i, part] of vibeUnseen(s).entries()) s.steps.set(`unseen ${i}`, { ...part, model, count: 0, cw: 0 });
+    }
+    return sessions.filter(s => s.steps.size);
   }
 
   claudeFile(src, file) {
@@ -2618,7 +2899,7 @@ function copilotReading(points, now, stateDir = null) {
   return { at: q.ts, cacheKey: q.cacheKey, unlimited: q.unlimited, resets: q.resets, start: q.resets === null ? null : monthBefore(q.resets), pct, entitlement: q.entitlement, ...(q.free && { free: q.free }) };
 }
 
-function finish(col, sources, home, now, evals = null, cpCache = [], openCode = new Map(), agy = []) {
+function finish(col, sources, home, now, evals = null, cpCache = [], openCode = new Map(), agy = [], mistral = []) {
   const today = localParts(now).d;
   const hourlyFrom = dayShift(today, -(HOURLY_DAYS - 1));
   const wt = herdrWorktrees(home);
@@ -2999,33 +3280,38 @@ function finish(col, sources, home, now, evals = null, cpCache = [], openCode = 
     tops.push({ ...rest, model, sub: 0, models: useOut(use), ...(byokTok ? { byokTok } : {}) });
   }
 
-  // Agy can use other agents' repository folders to resolve its worktrees. Letting
-  // its folders change the other agents' mapping would rekey their settled rows.
-  const agyDirs = agy.filter(s => s.project).map(s => ({ path: s.project, where: 'host' }));
-  const mapAgy = agyDirs.length ? projectMapper([...raws, ...agyDirs], wt) : mapProject;
-  // Agy keeps a step's complete token counts in the latest PLANNER_RESPONSE with its index.
-  for (const s of agy) {
-    const dir = s.project || '/';
-    const base = { agent: 'agy', where: 'host', box: null, project: mapAgy(dir) };
+  const addSteps = (s, base) => {
     // Keep an already settled day even if its transcript disappears while
     // other conversations are still reported by the hour.
     for (const [key, row] of s.days ?? []) {
       if (row.d < hourlyFrom || s.savedDays?.has(key)) addRow(base, { ...row, count: row.n, sub: s.sub }, null, s.id, base, row.d, null);
     }
     const steps = s.steps;
-    if (!steps?.size) continue;
+    if (!steps?.size) return;
     const use = new Map();
-    let first = Infinity, last = -Infinity, tok = 0;
+    let first = Infinity, last = -Infinity, tok = 0, count = 0;
     for (const m of steps.values()) {
       m.sub = s.sub;
+      count += m.count ?? 1;
       add(base, m, null, s.id, base, s);
       used(use, m, null);
       first = Math.min(first, m.ts);
       last = Math.max(last, m.ts);
       tok += tokSum(m);
     }
-    tops.push({ ...base, title: s.title, sessionId: s.id, first, last, n: steps.size, tok, cost: null,
+    tops.push({ ...base, title: s.title, sessionId: s.id, first, last, n: count, tok, cost: null,
       model: dominantModel(use), sub: s.sub ? 1 : 0, models: useOut(use) });
+  };
+
+  // Each agent can use known repositories to resolve worktrees without
+  // changing the mapping of other agents' settled rows.
+  for (const [agent, records] of [['agy', agy], ['mistral', mistral]]) {
+    const dirs = records.filter(s => s.project).map(s => ({ path: s.project, where: 'host' }));
+    const map = dirs.length ? projectMapper([...raws, ...dirs], wt) : mapProject;
+    for (const s of records) {
+      const dir = s.project || '/';
+      addSteps(s, from({ agent, where: 'host', box: null, project: map(dir) }, dir));
+    }
   }
 
   // A reply counts in its own folder. Its daily session counts in the root's folder at that
@@ -3315,12 +3601,22 @@ function keepModels(stateDir, seen) {
 
 // ---------------------------------------------------------------- limits and history
 
+// Claude Code's limits as the statusline's cache holds them: the account it replied with last,
+// and in `others` those of the other accounts the bundled helper keeps (`accounts`, by digest),
+// each at its own time. The history step (claudeWeek()) takes both.
 function claudeLimits(home) {
   const p = path.join(home, '.claude', 'statusline', '.usage-cache.json');
   let st;
   try { st = fs.statSync(p); } catch { return null; }
   const c = readJson(p);
   if (!c || typeof c !== 'object') return null;
+  const at = Math.round(st.mtimeMs);
+  const others = accountEntries(c.accounts).filter(([a, o]) => a !== c.acct && Number.isFinite(o.at) && o.at <= at)
+    .map(([a, o]) => claudeReading({ ...o, acct: a }, o.at));
+  return { ...claudeReading(c, at), others };
+}
+
+function claudeReading(c, at) {
   const ms = (x) => { if (x === null || x === undefined) return null; const t = typeof x === 'number' ? x : Date.parse(x); return Number.isFinite(t) ? t : null; };
   const fiveHour = typeof c.fiveHour === 'number' ? { pct: c.fiveHour, resets: ms(c.fiveHourResets) } : null;
   let week = null, obs = null;
@@ -3331,7 +3627,7 @@ function claudeLimits(home) {
     // The statusline's own peak and samples of the window. `judged`: it keeps each session's last
     // reading (`week.seen`), so its peak is what it believes, a reset it saw included.
     obs = {
-      at: Math.round(st.mtimeMs), pct: c.sevenDay, peak: same && typeof w.peak === 'number' ? w.peak : null, samples: same ? pairs(w.samples) : [],
+      at, pct: c.sevenDay, peak: same && typeof w.peak === 'number' ? w.peak : null, samples: same ? pairs(w.samples) : [],
       judged: Boolean(same && w.seen && typeof w.seen === 'object' && typeof w.peak === 'number'),
     };
     if (obs.judged) obs.seen = seenMap(w.seen);
@@ -3341,7 +3637,23 @@ function claudeLimits(home) {
   }
   // `obs` is the history step's (claudeWeek) and is taken out before printing. `acct`: the
   // account Claude Code is signed in to, as the bundled statusline helper found it.
-  return { at: Math.round(st.mtimeMs), fiveHour, week, weeks: [], obs, ...(typeof c.acct === 'string' && ACCT.test(c.acct) && { acct: c.acct }) };
+  return { at, fiveHour, week, weeks: [], obs, ...(typeof c.acct === 'string' && ACCT.test(c.acct) && { acct: c.acct }) };
+}
+
+// The other accounts' readings (claudeLimits()'s `others`) as subscription sources, like a local
+// quota file's: both views then group, link, hide and chart them as any source. Taken out of
+// `limits` with the history step's `obs`, for printing.
+function claudeSources(limits) {
+  const { others = [] } = limits ?? {};
+  if (limits) {
+    delete limits.obs;
+    delete limits.others;
+  }
+  const live = (w) => w && Number.isFinite(w.resets);
+  return others.filter((o) => live(o.week) || live(o.fiveHour)).map(({ acct, at, week, fiveHour, weeks }) => ({
+    v: 1, source: 'code', provider: 'claude', at, account: acct.slice(0, 12), acct,
+    ...(live(week) && { week }), ...(live(fiveHour) && { fiveHour }), weeks,
+  }));
 }
 
 // The statusline's `week.seen`: { session id: [its last reading, when it moved there] }.
@@ -3504,56 +3816,91 @@ function joinCodexWeeks(weeks, windows, now) {
   return { key, week, changed };
 }
 
-// The current window's claudeStep against what limits.json keeps (`l`): its trail in claudeWeeks,
-// its restarts, the reading on hold and the statusline's `seen` of the last look in claudeChecks. Sets the reading, its samples, trail and
-// restarts, and the earlier weeks on `limits`, and takes its `obs` out. → { key, changed }
-// The history is one account's (`claudeAcct`, the statusline's `acct`): a reading of another
-// account starts it over, so no week of one account is shown for another, one with the same reset
-// time included. History kept before accounts were recorded is the first account's.
-// `claudeAt`: the time of the newest reading the history took (saved with it). A reading of
-// another account older than that was read before a newer one was kept (a
-// full collection reads the file long before it saves): it changes nothing. Each advance is saved,
-// so that check never meets an older time than the newest reading kept.
+// Joins the host transcripts' readings from before the switch to the account signed in now to the
+// weeks of the account signed in at their time (`codexPast`): the full collection before a switch
+// can be older than that account's last replies. One switched back to has them in the weeks in use.
+// A dev container's reading joins the kept account it names, whatever its time.
+// → whether `l` changed
+function codexLate(l, readings, now) {
+  const past = codexPast(l);
+  let changed = false;
+  for (const acct of new Set(past.map((p) => p[0]))) {
+    const weeks = acct === l.codexAcct ? l.codexWeeks : plain(l.codexOthers)[acct]?.weeks;
+    if (!weeks || typeof weeks !== 'object') continue; // no longer among those kept
+    const theirs = readings.filter((x) => (x.acct ? x.acct === acct
+      : x.host && past.some(([a, from, to]) => a === acct && x.ts >= (from ?? -Infinity) && x.ts < to)));
+    if (joinCodexWeeks(weeks, codexResult(theirs, now).codexWindows, now).changed) changed = true;
+  }
+  return changed;
+}
+
+// Claude's readings (`limits`, claudeLimits()'s, with its `others`) against what limits.json keeps
+// (`l`), each in the history of its own account, so no week of one is shown for another, one with
+// the same reset time included. → { key: the reset of `limits`' week, changed }
+// `claudeAcct`, `claudeAt`, `claudeWeeks` and `claudeChecks` are the account Claude Code replied
+// with last, `claudeOthers` ({ digest: { at, weeks, checks } }) the others': a switch only moves
+// them. `at`: the time of the newest reading a history took. A reading of another account older
+// than `claudeAt` was read before a newer one was kept (a full collection reads the file long
+// before it saves): it joins its own account's history and moves nothing. History kept before
+// accounts were recorded is the first account's, and a reading that names none joins the last's,
+// unless the cache holds that account's own beside it (signed out since): then it is kept nowhere.
 function claudeWeek(l, limits) {
-  let key = null, changed = false;
-  if (ACCT.test(limits.acct ?? '') && l.claudeAcct !== limits.acct) {
-    if (Number.isFinite(l.claudeAt) && limits.at < l.claudeAt) {
-      delete limits.obs;
-      return { key, changed };
-    }
-    if (l.claudeAcct !== undefined) l.claudeWeeks = l.claudeChecks = null;
-    l.claudeAcct = limits.acct;
-    changed = true;
-  }
-  if (!(l.claudeAt >= limits.at)) {
-    l.claudeAt = limits.at;
-    changed = true;
-  }
-  if (!l.claudeWeeks || typeof l.claudeWeeks !== 'object') l.claudeWeeks = {};
-  if (!l.claudeChecks || typeof l.claudeChecks !== 'object') l.claudeChecks = {};
-  const weeks = l.claudeWeeks, checks = l.claudeChecks;
+  const state = () => JSON.stringify([l.claudeAcct, l.claudeAt, l.claudeWeeks, l.claudeChecks, l.claudeOthers]);
+  const before = state();
+  const kept = new Map(accountEntries(l.claudeOthers).map(([a, e]) => [a, { at: e.at, weeks: plain(e.weeks), checks: plain(e.checks) }]));
+  const history = (acct) => {
+    if (!kept.has(acct)) kept.set(acct, { weeks: {}, checks: {} });
+    return kept.get(acct);
+  };
+  let own = l.claudeAcct ?? '';
+  const last = { at: l.claudeAt, weeks: plain(l.claudeWeeks), checks: plain(l.claudeChecks) };
+  if (own === '' && limits.acct) own = limits.acct;
+  kept.set(own, last);
+  const acct = limits.acct ?? own;
+  if (!(Number.isFinite(last.at) && limits.at < last.at)) own = acct;
+  const { others = [] } = limits;
+  const nobody = !limits.acct && others.some((o) => o.acct === acct);
+  const key = claudeHistory(nobody ? { weeks: {}, checks: {} } : history(acct), limits);
+  for (const o of others) claudeHistory(history(o.acct), o);
+  const now = history(own);
+  kept.delete(own);
+  Object.assign(l, { claudeAcct: own || undefined, claudeAt: now.at, claudeWeeks: now.weeks, claudeChecks: now.checks, claudeOthers: newestAccounts(kept) });
+  return { key, changed: state() !== before };
+}
+
+// The current window's claudeStep against one account's history (`h`): its trail in `weeks`, its
+// restarts, the reading on hold and the statusline's `seen` of the last look in `checks`. Sets the
+// reading, its samples, trail and restarts, and the earlier weeks on `limits`, and takes its `obs`
+// out. A reading older than the newest the history took changes nothing in a week it has: a lower
+// one would pass for a reset. → the reset of its week, or null
+function claudeHistory(h, limits) {
+  const { weeks, checks } = h;
+  let key = null;
+  const late = h.at > limits.at;
+  if (!(h.at >= limits.at)) h.at = limits.at;
   if (limits.week && limits.week.resets !== null && limits.obs) {
     key = String(limits.week.resets);
     const ck = checks[key] && typeof checks[key] === 'object' ? checks[key] : {};
     const p = ck.pend;
     const pend = p && typeof p === 'object' && (p.dir === 'down' || p.dir === 'up') && [p.at, p.pct, p.last].every(Number.isFinite) ? p : null;
     const prevSeen = ck.seen && typeof ck.seen === 'object' ? seenMap(ck.seen) : null;
-    const r = claudeStep({ trail: pairs(weeks[key]), restarts: pairs(ck.restarts), pend, seen: prevSeen }, limits.obs);
-    if (JSON.stringify(r.trail) !== JSON.stringify(weeks[key])) { weeks[key] = r.trail; changed = true; }
-    const next = r.restarts.length || r.pend || r.seen ? { restarts: r.restarts, pend: r.pend, ...(r.seen ? { seen: r.seen } : {}) } : undefined;
-    if (JSON.stringify(next) !== JSON.stringify(checks[key])) {
-      if (next) checks[key] = next; else delete checks[key];
-      changed = true;
+    const prev = { trail: pairs(weeks[key]), restarts: pairs(ck.restarts), pend, seen: prevSeen };
+    const newest = late ? prev.trail[prev.trail.length - 1] : null;
+    const r = newest ? { ...prev, pct: newest[1], samples: [] } : claudeStep(prev, limits.obs);
+    if (!newest) {
+      weeks[key] = r.trail;
+      if (r.restarts.length || r.pend || r.seen) checks[key] = { restarts: r.restarts, pend: r.pend, ...(r.seen ? { seen: r.seen } : {}) };
+      else delete checks[key];
     }
     Object.assign(limits.week, { pct: r.pct, samples: r.samples, trail: r.trail, restarts: r.restarts });
   }
   delete limits.obs;
   const keys = Object.keys(weeks).sort((a, b) => Number(a) - Number(b));
-  while (keys.length > TRAIL_WEEKS) { delete weeks[keys.shift()]; changed = true; }
-  for (const k of Object.keys(checks)) if (!(k in weeks)) { delete checks[k]; changed = true; }
+  while (keys.length > TRAIL_WEEKS) delete weeks[keys.shift()];
+  for (const k of Object.keys(checks)) if (!(k in weeks)) delete checks[k];
   // The earlier windows, newest first: the highest reading each reached.
   limits.weeks = earlierWeeks(weeks, key);
-  return { key, changed };
+  return key;
 }
 
 // Local integrations write one small snapshot each. Only carry quota fields across this
@@ -3755,8 +4102,8 @@ function extraWeeks(l, agy, quotas, now) {
 }
 
 const limitsState = (l) => ({
-  v: STATE_V, claudeAcct: l.claudeAcct, claudeAt: l.claudeAt, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {},
-  codexAcct: l.codexAcct, codexSince: l.codexSince, codexWeeks: l.codexWeeks ?? {},
+  v: STATE_V, claudeAcct: l.claudeAcct, claudeAt: l.claudeAt, claudeWeeks: l.claudeWeeks ?? {}, claudeChecks: l.claudeChecks ?? {}, claudeOthers: l.claudeOthers,
+  codexAcct: l.codexAcct, codexSince: l.codexSince, codexWeeks: l.codexWeeks ?? {}, codexOthers: l.codexOthers, codexPast: l.codexPast,
   agyWeeks: l.agyWeeks, agySamples: l.agySamples, agyBuckets: l.agyBuckets, quotaHistory: l.quotaHistory,
 });
 
@@ -3814,7 +4161,7 @@ function readState(file, empty) {
 // for the days it can still read) is put right again and nothing is counted twice.
 // → whether anything changed.
 function remapHistory(h, res) {
-  const made = new Set(res.rows.filter((r) => r.where === 'host' && r.agent !== 'agy').map((r) => r.project)); // a container's project is its label, not mapped
+  const made = new Set(res.rows.filter((r) => r.where === 'host' && !OWN_HISTORY.has(r.agent)).map((r) => r.project)); // a container's project is its label, not mapped
   const to = (r) => (r.where === 'host' && typeof r.project === 'string' && WIN_PATH.test(r.project) && !made.has(r.project) ? res.mapProject(r.project) : r.project);
   const box = (r) => (r.where === 'container' && typeof r.box === 'string' && WIN_PATH.test(r.box) ? baseName(r.box) : r.box);
   const lists = [h.rows, h.sessions].map((l) => (Array.isArray(l) ? l : []));
@@ -4164,14 +4511,14 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
   const settled = dayShift(res.today, -SETTLED_DAYS);
   const daily = new Map();
   for (const r of res.splitRows) {
-    if (r.agent === 'agy' || r.d > settled) continue;
+    if (OWN_HISTORY.has(r.agent) || r.d > settled) continue;
     const k = sourceKey(dayKey, r);
     let d = daily.get(k);
     if (!d) { d = { ...r, h: null, n: 0, in: 0, out: 0, cr: 0, cw: 0, cost: null, pr: undefined, aiu: undefined }; daily.set(k, d); }
     sumUsage(d, r);
   }
   const sess = new Map();
-  for (const [k, s] of res.sessRows) if (s.agent !== 'agy' && s.d <= settled) sess.set(k, s);
+  for (const [k, s] of res.sessRows) if (!OWN_HISTORY.has(s.agent) && s.d <= settled) sess.set(k, s);
 
   let rowsOut = null;
   let sessOut = null;
@@ -4207,13 +4554,13 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
       }
     }
 
-    // Agy has already reconciled its own history by conversation. Fold in any
-    // old aggregate-only records for display without persisting a second copy.
-    for (const r of res.rows) if (r.agent === 'agy' && r.d < res.hourlyFrom) {
+    // Agy and Vibe have already reconciled their own history by conversation. Fold in
+    // any old aggregate-only records for display without persisting a second copy.
+    for (const r of res.rows) if (OWN_HISTORY.has(r.agent) && r.d < res.hourlyFrom) {
       const k = rowKey(r, false);
       if (!hr.has(k) || bigger(r, hr.get(k))) hr.set(k, r);
     }
-    for (const s of res.sessions) if (s.agent === 'agy' && s.d < res.hourlyFrom) {
+    for (const s of res.sessions) if (OWN_HISTORY.has(s.agent) && s.d < res.hourlyFrom) {
       const k = sessKey(s);
       if (!hs.has(k) || s.n > hs.get(k).n) hs.set(k, s);
     }
@@ -4228,6 +4575,7 @@ function history(stateDir, res, limits, codex, now, copilot, agy, localQuotas, c
     // Read under the lock: a login read before it could undo a newer poll's switch.
     const login = codexHome ? codexLogin(codexHome) : null;
     let lchanged = codexAccount(l, login);
+    if (codexLate(l, res.codexReadings, now)) lchanged = true;
     // Readings from before the switch are the account's before, but a container's own by name.
     const own = codexOwn(l.codexAcct, l.codexSince);
     const since = res.codexReadings.filter((x) => own(x) || x.ts >= (l.codexSince ?? -Infinity));
@@ -4330,7 +4678,7 @@ function cmp(a, b) {
   return 0;
 }
 
-const HELP = `usage: node collect.mjs [--home <dir>] [--state <dir> | --no-state] [--no-rg] [--now <ms>] [--no-devcontainers] [--no-claude] [--no-codex] [--no-copilot] [--no-opencode] [--no-agy] [--no-quotas] [--docker-timeout <ms>] [--pretty] [--limits | --agy-limits] [--agy-quota-network] [--copilot-quota-network] [--codex-quota-network] [--omp-quotas [--omp-quota-network] | --no-omp-quotas]\n`;
+const HELP = `usage: node collect.mjs [--home <dir>] [--state <dir> | --no-state] [--no-rg] [--now <ms>] [--no-devcontainers] [--no-claude] [--no-codex] [--no-copilot] [--no-opencode] [--no-agy] [--no-mistral] [--no-quotas] [--docker-timeout <ms>] [--pretty] [--limits | --agy-limits] [--agy-quota-network] [--claude-quota-network] [--copilot-quota-network] [--codex-quota-network] [--mistral-quota-network] [--omp-quotas [--omp-quota-network] | --no-omp-quotas]\n`;
 
 async function main(argv) {
   const t0 = Date.now();
@@ -4356,12 +4704,22 @@ async function main(argv) {
     }
     return imports;
   };
+  // The quota sources printed: the files', and Claude Code's of its other accounts.
+  const printedQuotas = (claude) => {
+    const { quotas = [], ...rest } = localQuotas();
+    const sources = claudeSources(claude);
+    if (!quotaDir || !sources.length) return localQuotas();
+    const own = new Set(sources.map(quotaKey));
+    return { ...rest, quotas: [...sources, ...quotas.filter((q) => !own.has(quotaKey(q)))] };
+  };
   // omp's files are written before the folder is read, so this run already shows them. Local
   // only: connected machines get --no-quotas.
-  const [agyLim, freshCopilot, codexCheck] = await Promise.all([
+  const [agyLim, freshCopilot, codexCheck, mistral, claudeOnline] = await Promise.all([
     on('agy') && opt.agyQuotaNetwork && !opt.limits ? agyLimits(home, now, customHome) : null,
     on('copilot') && opt.copilotQuotaNetwork && !opt.agyLimits ? refreshCopilotQuota(home, customHome, opt.now) : null,
-    on('codex') && opt.codexQuotaNetwork && !opt.agyLimits ? refreshCodexQuota(home, customHome, opt.now) : null,
+    on('codex') && opt.codexQuotaNetwork && !opt.agyLimits ? refreshQuota('codex', home, customHome, opt.now) : null,
+    on('mistral') && opt.mistralQuotaNetwork && !opt.agyLimits ? refreshQuota('mistral', home, customHome, opt.now) : null,
+    on('claude') && opt.claudeQuotaNetwork && !opt.agyLimits ? refreshClaudeQuota(home, customHome, opt.now) : null,
     quotaDir && (opt.ompQuotas || opt.ompOff) && (async () => (opt.ompQuotas
       ? ompQuotas(quotaDir, home, customHome, opt.ompQuotaNetwork, () => opt.now ?? Date.now()) : ompOff(quotaDir)))().catch((e) => {
       process.stderr.write(`collect: omp limits not ${opt.ompQuotas ? 'kept' : 'removed'}: ${e.message}\n`);
@@ -4370,7 +4728,7 @@ async function main(argv) {
   const readCache = on('copilot') && !opt.agyLimits;
   const cacheAt = readCache ? opt.now ?? Date.now() : undefined;
   const cpCache = readCache ? readCopilotCache(copilotCacheFile(home, !customHome)) : [];
-  const online = { ...codexCheck, ...(freshCopilot && { copilotOnline: freshCopilot }) };
+  const online = { ...codexCheck, ...mistral, ...(freshCopilot && { copilotOnline: freshCopilot }), ...(claudeOnline && { claudeOnline }) };
   if (opt.limits || opt.agyLimits) {
     const limits = on('claude') && !opt.agyLimits ? claudeLimits(home) : null;
     // The widget reads Codex's session file itself: `codexLogin` tells it whose a reading is
@@ -4397,13 +4755,14 @@ async function main(argv) {
         process.stderr.write(`collect: limits not kept: ${e.message}\n`);
       }
     }
-    if (limits) delete limits.obs;
+    const quotas = printedQuotas(limits);
     const readings = opt.agyLimits ? { agy: agyLim } : { claude: limits, copilot: copilotReading(cpCache, now, stateDir), ...online };
-    process.stdout.write(JSON.stringify({ v: V, at: now, cacheAt, limits: readings, ...(login && { codexLogin: { acct: login.acct, since: from } }), ...localQuotas() }, null, opt.pretty ? 1 : 0) + '\n');
+    process.stdout.write(JSON.stringify({ v: V, at: now, cacheAt, limits: readings, ...(login && { codexLogin: { acct: login.acct, since: from } }), ...quotas }, null, opt.pretty ? 1 : 0) + '\n');
     return;
   }
 
-  const sources = findSources(home, !opt.home && process.env.COPILOT_HOME ? path.resolve(process.env.COPILOT_HOME) : path.join(home, '.copilot'), opt.off);
+  const sources = findSources(home, !opt.home && process.env.COPILOT_HOME ? path.resolve(process.env.COPILOT_HOME) : path.join(home, '.copilot'), opt.off,
+    !opt.home && process.env.VIBE_HOME ? path.resolve(process.env.VIBE_HOME) : path.join(home, '.vibe'));
   const col = new Collector();
   const useRg = opt.rg && hasRg();
   const boxAgents = ['claude', 'codex'].filter(on);
@@ -4443,7 +4802,7 @@ async function main(argv) {
   const openCode = on('opencode') ? await readOpenCode(openCodeFile(home, !opt.home)) : null;
   const agy = on('agy') ? await readAgy(home, stateDir, now) : null;
   const res = finish(col, sources, home, now, on('claude') ? (folders) => readEvals(folders, stateDir) : null,
-    cpCache, openCode?.sessions, agy?.transcripts);
+    cpCache, openCode?.sessions, agy?.transcripts, on('mistral') ? col.vibeSessions(sources, stateDir, now) : []);
   const limits = on('claude') ? claudeLimits(home) : null;
   let codex = res.codexLimits;
   if (codex) {
@@ -4487,7 +4846,7 @@ async function main(argv) {
   const shown = (r) => (opt.devcontainers || r.where !== 'container') && on(r.agent);
   rows = rows.filter(shown);
   sessions = sessions.filter(shown);
-  if (limits) delete limits.obs;
+  const printed = printedQuotas(limits);
   // Codex's estimates, from history's rows too, never kept there.
   rows = rows.map((r) => {
     if (r.agent !== 'codex') return r;
@@ -4529,7 +4888,7 @@ async function main(argv) {
     },
     cacheAt,
     limits: { claude: limits, codex, ...(copilot ? { copilot } : {}), ...(agyLim ? { agy: agyLim } : {}), ...online },
-    ...localQuotas(),
+    ...printed,
     ...(opt.quotas && on('claude') && isDir(path.join(home, '.claude', 'projects')) && { claudeInstalled: true }),
     rows,
     sessions,
